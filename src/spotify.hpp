@@ -21,16 +21,18 @@ struct SpotifyConfig {
     std::string apple_player = "auto";   // Apple Music: auto | app | browser | window
     bool apple_launch = true;
     bool tidal_launch = true;            // start the TIDAL app if no player is open
+    std::string yandex_player = "auto";  // Yandex Music: auto | app | browser
+    bool yandex_launch = true;           // start the Yandex Music app if no player is open
 };
 
 struct SpotifyState {
-    bool desktop_app = false;      // the selected session belongs to a capturable desktop app (Spotify, Apple Music or TIDAL)
+    bool desktop_app = false;      // the selected session belongs to a capturable desktop app (Spotify, Apple Music, TIDAL or Yandex Music)
     bool found = false;            // a player session is open
     bool playing = false;
     std::string title, artist;
     double pos_s = 0, len_s = 0;
     unsigned song_id = 0;          // changes with every new song
-    int target = 0;                // which app this state belongs to (1 Spotify, 2 Apple Music, 3 TIDAL)
+    int target = 0;                // which app this state belongs to (1 Spotify, 2 Apple Music, 3 TIDAL, 4 Yandex Music)
     bool repeat = false;           // the player repeats the song playing for Custom (issue #57)
     std::shared_ptr<const std::vector<uint8_t>> art;   // the song's cover picture from Windows' media controls, if any
 };
@@ -38,14 +40,15 @@ struct SpotifyState {
 void spotify_start(LogFn log, const SpotifyConfig& cfg);
 void spotify_stop();
 void spotify_window_closed(); // ask the controller or helper to release its mixer leases
-void spotify_set_available(bool spotify, bool apple, bool tidal);
-// Is the streaming app installed on this PC? (1 = Spotify, 3 = TIDAL.) The menu and startup use
+void spotify_set_available(bool spotify, bool apple, bool tidal, bool yandex = false);
+// Is the streaming app installed on this PC? (1 = Spotify, 3 = TIDAL, 4 = Yandex Music.) The menu and startup use
 // this to hide a source that can never play. Tests swap in a stub with set_app_installed_probe.
 bool streaming_app_installed(int target);
 void set_app_installed_probe(bool (*probe)(int target)); // nullptr restores the real check
 void spotify_set_preferences(const std::string& player, bool launch);
 void spotify_set_tidal_launch(bool launch);  // live TIDAL "open if closed" edit (applies to the next activation)
 void spotify_set_apple_preferences(const std::string& player, bool launch);
+void spotify_set_yandex_preferences(const std::string& player, bool launch);
 
 // Called by the engine while a music source is Custom's source.
 // Which app is Custom's source: 0 = none (the last one is paused, volume restored), 1 = Spotify,

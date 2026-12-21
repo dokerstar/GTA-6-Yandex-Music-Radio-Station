@@ -129,7 +129,7 @@ void flush_log_to_host()
 struct Config {
     bool radio_off_mode = false;     // mode=radio_off
     bool wheel_mode = true;          // mode=wheel: Custom station on the radio wheel
-    std::string station_name = "Custom";
+    std::string station_name = "Yandex Music";
     bool silence_clone = true;
     bool long_show = true;           // game_sound: Custom's hidden track is The Vault's 83-minute show, so it rarely changes
     bool custom_text = true;
@@ -214,14 +214,17 @@ struct Config {
     int  yt_cache_mb = 2048;
     int  yt_preload = 0;                              // 0 off, 1 a number of songs, 2 a size
     int  yt_preload_songs = 50, yt_preload_mb = 500;
-    bool spotify = true;                              // "Spotify" source on Custom
+    bool spotify = false;                             // "Spotify" source on Custom
     std::string spotify_player = "auto";              // auto | app | browser
     bool spotify_launch = true;
     bool apple_music = false;                         // "Apple Music" source on Custom
     std::string apple_music_player = "auto";          // auto | app | browser | window
     bool apple_music_launch = true;
-    bool tidal = true;                                // "TIDAL" source on Custom
+    bool tidal = false;                               // "TIDAL" source on Custom
     bool tidal_launch = true;                         // start the TIDAL app when its source is selected
+    bool yandex_music = true;                         // "Yandex Music" source on Custom
+    std::string yandex_music_player = "auto";         // auto | app | browser
+    bool yandex_music_launch = true;                  // start the Yandex Music app when its source is selected
     bool hide_uninstalled = true;                     // a source whose app is missing stays hidden (Spotify, TIDAL)
     float spotify_boost = 0.0f;                       // dB on top of Spotify's automatic level
     bool soloist_prepare_early = true, soloist_restore_volume = true;
@@ -266,7 +269,7 @@ const char kDefaultIni[] =
     "; mode = radio_off  Custom plays whenever the game radio is set to OFF on the radio wheel\n"
     "mode=wheel\n"
     "; wheel mode: name shown on the radio wheel\n"
-    "station_name=Custom\n"
+    "station_name=Yandex Music\n"
     "; 1 = Custom is played by the game's own sound engine (car, speakers, outside: real direction,\n"
     ";     distance, walls). Needs custom-index.lsix next to this file; dj-index.lsix there also keeps\n"
     ";     the DJ quiet on Custom. 0 = the plugin plays it itself (the settings marked [own player]).\n"
@@ -518,7 +521,15 @@ const char kDefaultIni[] =
     "; Spotify: a \"Spotify\" music source on Custom that steers the Spotify app or the web player\n"
     "; (play / pause, next, previous, scrubbing, song info, volume) through Windows' media controls.\n"
     "; No login or Premium needed. spotify_player: auto (app first, else a browser), app, or browser\n"
-    "spotify=1\n"
+    "; Yandex Music: a \"Yandex Music\" source that steers the Yandex Music desktop app or the web player\n"
+    "; (music.yandex.ru) through Windows' media controls. With the desktop app and game_sound=1 it is heard\n"
+    "; through the game. yandex_music_player: auto (app first, else a browser), app, or browser\n"
+    "yandex_music=1\n"
+    "yandex_music_player=auto\n"
+    "; 1 = start the Yandex Music app when you pick the source and no player is open\n"
+    "yandex_music_launch=1\n"
+    ";\n"
+    "spotify=0\n"
     "spotify_player=auto\n"
     "; 1 = start the Spotify app when you pick the Spotify source and no player is open\n"
     "spotify_launch=1\n"
@@ -535,7 +546,7 @@ const char kDefaultIni[] =
     ";\n"
     "; TIDAL: a \"TIDAL\" source that steers the TIDAL app the same way (no web player).\n"
     "; TIDAL's audio plays through the game like Spotify's (recorded from the app).\n"
-    "tidal=1\n"
+    "tidal=0\n"
     "; 1 = start the TIDAL app when you pick the TIDAL source and no player is open\n"
     "tidal_launch=1\n"
     ";\n"
@@ -794,6 +805,9 @@ Config parse_config(const std::string& text)
         else if (k == "APPLE_MUSIC_LAUNCH") c.apple_music_launch = atoi(v.c_str()) != 0;
         else if (k == "TIDAL") c.tidal = atoi(v.c_str()) != 0;
         else if (k == "TIDAL_LAUNCH") c.tidal_launch = atoi(v.c_str()) != 0;
+        else if (k == "YANDEX_MUSIC") c.yandex_music = atoi(v.c_str()) != 0;
+        else if (k == "YANDEX_MUSIC_PLAYER") { c.yandex_music_player = v; for (auto& ch : c.yandex_music_player) ch = (char)tolower((unsigned char)ch); }
+        else if (k == "YANDEX_MUSIC_LAUNCH") c.yandex_music_launch = atoi(v.c_str()) != 0;
         else if (k == "HIDE_UNINSTALLED") c.hide_uninstalled = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_AUTO_DOWNLOAD") c.yt_auto_download = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_AUTO_UPDATE") c.yt_auto_update = atoi(v.c_str()) != 0;
@@ -2042,9 +2056,10 @@ int g_yt_reading = 0;                  // links being read
 static int g_spotify_station = -1; // tick-owned, retained when hidden; never identify by display name
 static int g_apple_station = -1;   // tick-owned, retained when hidden; never identify by display name
 static int g_tidal_station = -1;   // same for the TIDAL source
-// Library sources cannot occupy the dedicated Spotify / Apple Music / TIDAL slots or the Local Music fallback.
+static int g_yandex_station = -1;  // same for the Yandex Music source
+// Library sources cannot occupy the dedicated streaming slots or the Local Music fallback.
 static size_t library_slot_limit() {
-    return fm::RadioEngine::kMaxStations-(g_spotify_station<0 ? 1 : 0)-(g_apple_station<0 ? 1 : 0)-(g_tidal_station<0 ? 1 : 0)-(g_has_local ? 0 : 1);
+    return fm::RadioEngine::kMaxStations-(g_spotify_station<0 ? 1 : 0)-(g_apple_station<0 ? 1 : 0)-(g_tidal_station<0 ? 1 : 0)-(g_yandex_station<0 ? 1 : 0)-(g_has_local ? 0 : 1);
 }
 bool can_add_nonlocal_source()
 {
@@ -3491,6 +3506,14 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     const bool tidal_on = g_cfg.tidal && (!g_cfg.hide_uninstalled || fm::streaming_app_installed(3));
     if (g_cfg.spotify && !spotify_on) logf("custom-radio: Spotify is not installed; its source stays hidden");
     if (g_cfg.tidal && !tidal_on) logf("custom-radio: TIDAL is not installed; its source stays hidden");
+    g_yandex_station = -1;
+    if (g_cfg.yandex_music) {
+        g_yandex_station = (int)stations.size();
+        fm::Station ym;
+        ym.name = L"Yandex Music";
+        ym.media = 4;
+        stations.push_back(std::move(ym));
+    }
     g_spotify_station = -1;
     if (spotify_on) {
         g_spotify_station = (int)stations.size();
@@ -3618,7 +3641,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     source_ids.fill({});
     for(size_t i=0;i<stations.size();++i){
         const auto& s=stations[i];
-        if(s.media)source_ids[i]=s.media==1?"spotify":s.media==2?"apple":"tidal";
+        if(s.media)source_ids[i]=s.media==1?"spotify":s.media==2?"apple":s.media==3?"tidal":"yandex";
         else if(s.url.empty())source_ids[i]="local";
         else if(s.url.starts_with("plex:")){
             const auto name=s.url.substr(5);
@@ -3662,7 +3685,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         sc.apple_player = g_cfg.apple_music_player;
         sc.apple_launch = g_cfg.apple_music_launch;
         sc.tidal_launch = g_cfg.tidal_launch;
-        fm::spotify_set_available(spotify_on, g_cfg.apple_music, tidal_on);
+        sc.yandex_player = g_cfg.yandex_music_player;
+        sc.yandex_launch = g_cfg.yandex_music_launch;
+        fm::spotify_set_available(spotify_on, g_cfg.apple_music, tidal_on, g_cfg.yandex_music);
         fm::spotify_start(&logf, sc);
         fm::spotcap_set_boost_db(g_cfg.spotify_boost);
         fm::spotcap_set_apple_boost_db(g_cfg.apple_music_boost);

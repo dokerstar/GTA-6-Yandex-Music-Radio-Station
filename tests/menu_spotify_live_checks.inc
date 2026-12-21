@@ -47,7 +47,7 @@ static int check_spotify_live(const fs::path &root) {
     std::vector<fm::Station> crowded(fm::RadioEngine::kMaxLibraryStations,{L"Library","plex:x",true});
     crowded[0]={L"Local Music",""};
     g_engine.start(&logf,std::move(crowded),{},false,35,0);
-    g_has_local=true; g_spotify_station=-1; g_apple_station=-1; g_tidal_station=-1;
+    g_has_local=true; g_spotify_station=-1; g_apple_station=-1; g_tidal_station=-1; g_yandex_station=-1;
     REQUIRE(!can_add_nonlocal_source());
     REQUIRE(save("spotify","0","1").empty() && g_cfg.spotify);
     REQUIRE(g_spotify_station==fm::RadioEngine::kMaxLibraryStations && !can_add_nonlocal_source());

@@ -53,7 +53,8 @@ enum : LONG { kCmdNext = 1, kCmdPrev = 2, kCmdShuffleOn = 3, kCmdShuffleOff = 4,
               kCmdRepeatOn = 100 };   // kCmdRepeatOn + n: repeat the song n more times (0 = until stopped)
 std::deque<LONG> g_cmds;
 std::atomic<bool> g_want_play{false};
-const char* const kName[4] = {"", "Spotify", "Apple Music", "TIDAL"};
+const char* const kName[5] = {"", "Spotify", "Apple Music", "TIDAL", "Yandex Music"};
+const wchar_t* const kYandexExe = L"\u042F\u043D\u0434\u0435\u043A\u0441 \u041C\u0443\u0437\u044B\u043A\u0430.exe";
 std::atomic<float> g_volume{1.0f};
 std::atomic<int> g_seek_ms{0};
 
@@ -81,9 +82,21 @@ bool is_spotify_app(const std::wstring& aumid)
     return a.find(L"spotify") != std::wstring::npos || a.find(L"spotifast") != std::wstring::npos;
 }
 bool is_tidal_app(const std::wstring& aumid) { return lower(aumid).find(L"tidal") != std::wstring::npos; }   // com.squirrel.TIDAL.TIDAL
+// The Yandex Music desktop app (ru.yandex.desktop.music) or the older Store app (...Yandex.Music_...).
+// Not Yandex Browser: that one is a browser with music.yandex.ru (or anything else) open.
+bool is_yandex_app(const std::wstring& aumid)
+{
+    const std::wstring a = lower(aumid);
+    return a.find(L"yandex.desktop.music") != std::wstring::npos || a.find(L"yandex.music") != std::wstring::npos ||
+           a.find(L"yandexmusic") != std::wstring::npos;
+}
+bool same_name(const std::wstring& a, const std::wstring& b)
+{
+    return CompareStringOrdinal(a.c_str(), (int)a.size(), b.c_str(), (int)b.size(), TRUE) == CSTR_EQUAL;
+}
 bool is_app(int target, const std::wstring& aumid)
 {
-    return target == 1 ? is_spotify_app(aumid) : target == 3 ? is_tidal_app(aumid) : apple_is_app(aumid);
+    return target == 1 ? is_spotify_app(aumid) : target == 3 ? is_tidal_app(aumid) : target == 4 ? is_yandex_app(aumid) : apple_is_app(aumid);
 }
 
 bool is_browser(const std::wstring& aumid)
@@ -92,7 +105,8 @@ bool is_browser(const std::wstring& aumid)
     // Apps that show web pages inside themselves (OBS, Discord, Teams, ...) use Edge's web view
     // (msedgewebview2.exe): those aren't a browser with the web player open.
     if (a.find(L"webview") != std::wstring::npos) return false;
-    for (const wchar_t* b : {L"chrome", L"msedge", L"firefox", L"opera", L"brave", L"vivaldi", L"308046b0af4a39cb"})
+    if (is_yandex_app(a)) return false;
+    for (const wchar_t* b : {L"chrome", L"msedge", L"firefox", L"opera", L"brave", L"vivaldi", L"yandex", L"308046b0af4a39cb"})
         if (a.find(b) != std::wstring::npos) return true;
     return false;
 }
@@ -103,7 +117,9 @@ std::vector<std::wstring> mixer_names(const std::wstring& aumid)
     const std::wstring a = lower(aumid);
     if (is_spotify_app(a)) return {L"spotify.exe", L"spotifast.exe"};
     if (is_tidal_app(a)) return {L"tidalplayer.exe", L"tidal.exe"};   // TIDAL renders its audio in TIDALPlayer.exe
+    if (is_yandex_app(a)) return {kYandexExe, L"yandex.music.exe", L"yandexmusic.exe"};
     if (apple_is_app(a)) return apple_mixer_names();
+    if (a.find(L"yandex") != std::wstring::npos) return {L"browser.exe"};   // Yandex Browser
     if (a.find(L"msedge") != std::wstring::npos) return {L"msedge.exe"};
     if (a.find(L"firefox") != std::wstring::npos || a.find(L"308046b0af4a39cb") != std::wstring::npos) return {L"firefox.exe"};
     if (a.find(L"opera") != std::wstring::npos) return {L"opera.exe"};
@@ -174,9 +190,9 @@ int set_mixer_volume(MixerSessions& owner,const std::vector<std::wstring>& names
                             QueryFullProcessImageNameW(h, 0, path, &n);
                             CloseHandle(h);
                         }
-                        std::wstring exe = lower(path);
+                        std::wstring exe = path;
                         exe = exe.substr(exe.find_last_of(L'\\') + 1);
-                        if (std::find(names.begin(), names.end(), exe) != names.end()) {
+                        if (std::any_of(names.begin(), names.end(), [&](const std::wstring& n) { return same_name(n, exe); })) {
                             ISimpleAudioVolume* vol = nullptr;
                             if (SUCCEEDED(ctl->QueryInterface(__uuidof(ISimpleAudioVolume), reinterpret_cast<void**>(&vol)))) {
                                 LPWSTR id=nullptr;
@@ -243,7 +259,7 @@ std::shared_ptr<const std::vector<uint8_t>> read_thumbnail(GlobalSystemMediaTran
 GlobalSystemMediaTransportControlsSession pick(GlobalSystemMediaTransportControlsSessionManager const& mgr, int target, std::string_view player)
 {
     GlobalSystemMediaTransportControlsSession app{nullptr}, browser{nullptr}, any_browser{nullptr};
-    if (target < 1 || target > 3) return app;
+    if (target < 1 || target > 4) return app;
     for (auto const& s : mgr.GetSessions()) {
         const std::wstring id{s.SourceAppUserModelId()};
         if (!app && is_app(target, id)) app = s;
@@ -261,6 +277,15 @@ void launch_app(int target)
 {
     if (target == 1) ShellExecuteW(nullptr, L"open", L"spotify:", nullptr, nullptr, SW_SHOWMINNOACTIVE);
     else if (target == 3) ShellExecuteW(nullptr, L"open", L"tidal:", nullptr, nullptr, SW_SHOWMINNOACTIVE);   // protocol registered by the TIDAL desktop app
+    else if (target == 4) {
+        wchar_t base[MAX_PATH] = {};
+        const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+        const std::wstring exe = (n && n < MAX_PATH) ? std::wstring(base) + L"\\Programs\\YandexMusic\\" + kYandexExe : std::wstring{};
+        if (!exe.empty() && GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES)
+            ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWMINNOACTIVE);
+        else
+            ShellExecuteW(nullptr, L"open", L"explorer.exe", L"shell:AppsFolder\\ru.yandex.desktop.music", nullptr, SW_SHOWMINNOACTIVE);
+    }
     else apple_launch_app();
 }
 
@@ -420,6 +445,7 @@ void run()
     ULONGLONG next_poll = 0;
     AppleWindowController apple;
     MixerSessions mixer;
+    ULONGLONG lost_at = 0;               // Yandex Music: when its media session went missing (0 = it's there)
     const AppleWindowHost apple_host{
         [&](float v, bool unmute) { set_mixer_volume(mixer, apple_mixer_names(), v, unmute); },
         [&]() { mixer.release_later(); },
@@ -461,6 +487,7 @@ void run()
             last_status = -1;
             last_key.clear();
             last_aumid.clear();
+            lost_at = 0;
             std::lock_guard<std::mutex> lk(g_mu);
             g_state = SpotifyState{};
             g_state.target = target;
@@ -508,7 +535,23 @@ void run()
         GlobalSystemMediaTransportControlsSession s{nullptr};
         try { s = g_want_play ? pick(mgr, target, player) : cur; } catch (...) {}
 
+        // Yandex Music drops its media session for a moment at every song change and then opens a new
+        // one. Wait a little before treating it as closed: otherwise the wheel flashes "Yandex Music",
+        // the recording through the game stops and the app is heard directly for a split second.
+        if (!s && cur && target == 4 && !last_aumid.empty()) {
+            const ULONGLONG now = GetTickCount64();
+            if (!lost_at) lost_at = now;
+            if (now - lost_at < 2500) {
+                if (g_want_play && now >= vol_check_at && activation == g_selection.current()) {
+                    vol_check_at = now + 100;
+                    set_mixer_volume(mixer, mixer_names(last_aumid), applied_vol >= 0.f ? applied_vol : g_volume.load());
+                }
+                continue;
+            }
+        }
+        if (s) lost_at = 0;
         if (!s) {
+            lost_at = 0;
             if (cur) {
                 mixer.release_later();
                 cur=nullptr;
@@ -711,7 +754,7 @@ void run()
                 // The capturable desktop players: Spotify.exe, Apple Music, and TIDAL (its audio
                 // renders in the child TIDALPlayer.exe, inside the captured process tree).
                 g_state.desktop_app = (target == 1 && is_spotify_app(aumid)) || (target == 2 && apple_is_app(aumid)) ||
-                                      (target == 3 && is_tidal_app(aumid));
+                                      (target == 3 && is_tidal_app(aumid)) || (target == 4 && is_yandex_app(aumid));
                 g_state.playing = playing;
                 g_state.title = narrow(title);
                 g_state.artist = narrow(artist);
@@ -866,12 +909,12 @@ void helper_log(const char* fmt, ...)
 
 } // namespace
 
-void spotify_set_available(bool spotify, bool apple, bool tidal)
+void spotify_set_available(bool spotify, bool apple, bool tidal, bool yandex)
 {
     {
         std::lock_guard<std::mutex> lk(g_service_mu);
-        g_available = spotify || apple || tidal;
-        g_capture = spotify || apple || tidal;   // all three are captured through the game (process loopback)
+        g_available = spotify || apple || tidal || yandex;
+        g_capture = spotify || apple || tidal || yandex;   // desktop apps are captured through the game (process loopback)
     }
     g_service_cv.notify_one();
 }
@@ -925,6 +968,9 @@ bool streaming_app_installed(int target)
     if (target == 3)
         return protocol_registered(L"tidal") || file_installed(L"LOCALAPPDATA", L"TIDAL\\TIDAL.exe") ||
                store_package_installed(L"WiMPMusic.27241E05630EA");
+    if (target == 4)
+        return file_installed(L"LOCALAPPDATA", L"Programs\\YandexMusic\\\u042F\u043D\u0434\u0435\u043A\u0441 \u041C\u0443\u0437\u044B\u043A\u0430.exe") ||
+               protocol_registered(L"yandexmusic") || store_package_installed(L"Yandex.Music");
     return false;
 }
 
@@ -939,6 +985,11 @@ void spotify_set_apple_preferences(const std::string& player, bool launch)
     g_selection.apple_preferences(player, launch);
 }
 
+void spotify_set_yandex_preferences(const std::string& player, bool launch)
+{
+    g_selection.yandex_preferences(player, launch);
+}
+
 void spotify_start(LogFn log, const SpotifyConfig& cfg)
 {
     if (g_service.joinable()) return;
@@ -946,6 +997,7 @@ void spotify_start(LogFn log, const SpotifyConfig& cfg)
     g_selection.preferences(cfg.player, cfg.launch);
     g_selection.apple_preferences(cfg.apple_player, cfg.apple_launch);
     g_selection.tidal_preferences("auto", cfg.tidal_launch);   // TIDAL: app only (no player choice)
+    g_selection.yandex_preferences(cfg.yandex_player, cfg.yandex_launch);
     g_stopping = false;
     // Serialize potentially slow OS startup/teardown away from the tick, including rapid
     // off/on edits. Apple can retain its controller while only Spotify capture stops.
