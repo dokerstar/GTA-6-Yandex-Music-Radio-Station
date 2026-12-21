@@ -22,7 +22,7 @@ int route(){
     auto* page=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x2000,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));
     REQUIRE(page);
     // The game's entry with VISE 0.9's five byte jump, and the stub it goes to.
-    constexpr unsigned char game[16]={0x56,0x57,0x53,0x48,0x83,0xec,0x30,0x48,0x89,0xcf,0x48,0x89,0xd6,0x8b,0x49,0x1c};
+    static constexpr unsigned char game[16]={0x56,0x57,0x53,0x48,0x83,0xec,0x30,0x48,0x89,0xcf,0x48,0x89,0xd6,0x8b,0x49,0x1c};
     const auto build=[&](uintptr_t to){
         std::memcpy(page,game,sizeof game);
         page[0]=0xe9;
@@ -91,7 +91,7 @@ int fonts(const std::filesystem::path& data){
     fs::create_directories(mine);
     fs::create_directories(scripts/"user"/"fonts");
     fs::copy_file(theme/"heading.ttf",mine/"body.ttf");
-    fs::copy_file(data/"fonts"/"BarlowCondensed-Bold.ttf",scripts/"user"/"fonts"/"BarlowCondensed-Bold.ttf");
+    fs::copy_file(data/"fonts"/"FiraSansCondensed-Bold.ttf",scripts/"user"/"fonts"/"FiraSansCondensed-Bold.ttf");
     std::ofstream(mine/"heading.ttf",std::ios::binary)<<"not a font at all, only text";
     r=hf::prepare(mine,scripts);
     REQUIRE(std::fabs(r.body-1.3086f)<.001f && std::fabs(r.heading-1.2f)<.001f);

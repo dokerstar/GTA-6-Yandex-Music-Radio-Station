@@ -612,7 +612,7 @@ static int stock_settings_layout() {
 static int stock_reference_geometry() {
     T(list_x < .019f && title_y < .035f && tabs_y < .075f);
     T(info_x > .608f && info_x < .622f && info_heading_y < .184f);
-    T(stock_gradient(1,0) == 0x915187ff && stock_gradient(0,1) == 0x432b4fff);
+    T(stock_gradient(1,0) == 0x2b281cff && stock_gradient(0,1) == 0x111113ff);
     Menu m;
     int changes=0;
     m.act.load=[](auto &data) { data["volume"]="71"; data["shuffle"]="0"; return true; };

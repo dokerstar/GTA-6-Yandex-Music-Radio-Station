@@ -75,8 +75,8 @@ inline Ready prepare(const fs::path& theme, const fs::path& scripts)
             if (const float k = file_ratio(from); k > 0.f && copy_changed(from, out / name)) return k;
         return 0.f;
     };
-    r.body = font("body.ttf", "Barlow-SemiBold.ttf");
-    r.heading = font("heading.ttf", "BarlowCondensed-Bold.ttf");
+    r.body = font("body.ttf", "GolosText-SemiBold.ttf");
+    r.heading = font("heading.ttf", "FiraSansCondensed-Bold.ttf");
     for (fs::directory_iterator it(theme / "prompts", e), end; !e && it != end; it.increment(e))
         if (it->path().extension() == ".png" && copy_changed(it->path(), out / "prompts" / it->path().filename())) ++r.pictures;
     return r;

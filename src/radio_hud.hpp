@@ -54,7 +54,7 @@ void meter(const OverlayState& s,bool vertical,float x,float y,float w,float h,f
     const float length=vertical?h:w, thickness=vertical?w:h;
     const float rim=std::max(1.f,std::round(thickness*.15f));
     const float pos=length*std::clamp(value,0.f,1.f);
-    const uint8_t ink[]={22,20,32,242};
+    const uint8_t ink[]={18,18,20,242};
     auto bar=[&](float start,float end,float extra,const uint8_t* color){
         if(end<=start)return;
         const float a=extra*2+thickness;
@@ -80,9 +80,9 @@ struct Card {
         l.x=left;l.y=center-t.height*.5f;
     }
     void panel(const Label& caption,float pad,float line,float left=0){
-        boxes.push_back({0,0,w,h,.09f,.085f,.145f,.86f,0});
+        boxes.push_back({0,0,w,h,.08f,.08f,.09f,.88f,0});
         label(caption,left+pad,pad*.78f+caption.height*.5f);
-        boxes.push_back({left+pad,pad*1.18f+caption.height,w-2*pad-left,line,1.f,.53f,.71f,.98f,0});
+        boxes.push_back({left+pad,pad*1.18f+caption.height,w-2*pad-left,line,.996f,.831f,.169f,.98f,0});
     }
 };
 struct Cards { Card controls,track; };

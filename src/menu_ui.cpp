@@ -21,6 +21,7 @@ static constexpr Binding bindings[] = {
     {"Previous track", "key_prev_track", "pad_prev_track", Tier::regular},
     {"Volume up", "key_vol_up", "pad_vol_up", Tier::regular},
     {"Volume down", "key_vol_down", "pad_vol_down", Tier::regular},
+    {"Like track", "key_like", "pad_like", Tier::regular},
     {"Next source", "key_next_source", "pad_next_source", Tier::regular},
     {"Previous source", "key_prev_source", "pad_prev_source", Tier::regular},
     {"Toggle Custom", "key_toggle", "pad_toggle", Tier::advanced},
@@ -768,7 +769,7 @@ void Menu::save() {
     }
     if (!valid(*spec, draft)) {
         message = numeric(*spec) ? "Enter a number from " + number(spec->low) + " to " + number(spec->high) + unit(*spec) + "."
-                  : spec->kind == "color"                        ? "Use six or eight hex digits, for example FD8AB4."
+                  : spec->kind == "color"                        ? "Use six or eight hex digits, for example FED42B."
                   : spec->key == "custom_logo"                   ? "Enter a filename only, without a folder path."
                   : spec->key == "station_name" && draft.empty() ? "Enter a station name."
                                                                  : "Invalid value. Check the format and try again.";

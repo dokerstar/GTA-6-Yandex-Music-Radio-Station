@@ -205,9 +205,10 @@ void fill_rect(Canvas& c, float x, float y, float w, float h, float r, float g, 
         for (int xx = x0; xx < x1; ++xx) blend(c.px[yy * c.w + xx], r, g, b, a);
 }
 
-// Text VISE's overlay fonts can't draw: they hold Latin, Cyrillic and punctuation only, so Chinese, Japanese,
-// Korean, Arabic, Greek and the like came out as "?" (issue #103). Windows draws that text (its fonts fall back to
-// ones that have the characters) into a picture, which goes on the card like the cover does.
+// Text VISE's overlay fonts can't draw. VISE adds a font loaded with load_font() without glyph ranges, so ImGui
+// bakes only its default range (Latin, U+0020..U+00FF): Cyrillic, Chinese, Japanese, Korean, Arabic, Greek and the
+// like came out as "?" (issue #103). Windows draws that text (its fonts fall back to ones that have the
+// characters) into a picture, which goes on the card like the cover does.
 bool needs_system_font(const std::string& t)
 {
     for (size_t i = 0; i < t.size();) {
@@ -219,7 +220,7 @@ bool needs_system_font(const std::string& t)
         else if (c >= 0xC0) { cp = c & 0x1F; n = 2; }
         for (int k = 1; k < n && i + k < t.size(); ++k) cp = cp << 6 | ((unsigned char)t[i + k] & 0x3F);
         i += n;
-        if (cp < 0x250 || (cp >= 0x400 && cp <= 0x4FF) || (cp >= 0x2000 && cp <= 0x206F)) continue;
+        if (cp < 0x100 || (cp >= 0x2000 && cp <= 0x206F)) continue;
         return true;
     }
     return false;
@@ -984,7 +985,7 @@ bool bridge_draw(const fm::UiBridge* b)
     // tiny bitmap font. Under Wine the HUD's own windows work well, so they take over.
     static const bool readable = !wine_made(L"ntdll.dll") ||
         (b->size >= offsetof(fm::UiBridge, draw_text_ex) + sizeof(void*) && b->load_font && b->draw_text_ex &&
-         b->load_font(b->ctx, "fonts/Barlow-SemiBold.ttf", 16.f));
+         b->load_font(b->ctx, "fonts/GolosText-SemiBold.ttf", 16.f));
     if (!readable) {
         static std::atomic<bool> said{false};
         if (fm::g_log && !said.exchange(true)) fm::g_log("radio HUD: VISE can't read the HUD's fonts here; the HUD uses its own windows");
@@ -1183,9 +1184,29 @@ bool bridge_draw(const fm::UiBridge* b)
         const std::string& t = s.source;
         float w, h;
         text_size(t, w, h);
-        const float px = bx + bw / 2 - w / 2 - h * 0.6f, py = by - h * 2.6f;
-        b->draw_rect(b->ctx, px, py, w + h * 1.2f, h * 1.5f, 0, 0, 0, 0.55f * src_k, h * 0.4f);
-        shadow_text(px + h * 0.6f, py + h * 0.25f, t, src_k);
+        // Notes with Cyrillic or other scripts VISE's fonts lack (e.g. "Liked: ..." with a Russian title)
+        // are drawn as a picture made by Windows, like the card labels.
+        fm::TextPicture* pic = nullptr;
+        const bool note_canvas = b->size >= offsetof(fm::UiBridge, draw_canvas) + sizeof(void*) && b->create_canvas &&
+                                 b->update_canvas && b->draw_canvas;
+        if (note_canvas && fm::needs_system_font(t)) {
+            pic = fm::system_text(b, t, std::max(8, (int)std::lround(h * 0.78f)));
+            if (pic) {
+                if (!pic->canvas) pic->canvas = b->create_canvas(b->ctx, (uint32_t)pic->w, (uint32_t)pic->h);
+                if (pic->canvas && !pic->uploaded)
+                    pic->uploaded = b->update_canvas(b->ctx, pic->canvas, pic->rgba.data(), pic->rgba.size(), (uint32_t)pic->w * 4) != 0;
+                if (!pic->uploaded) pic = nullptr;
+            }
+        }
+        const float pw = pic ? pic->w * (h / (float)pic->h) : w;
+        const float px = bx + bw / 2 - pw / 2 - h * 0.6f, py = by - h * 2.6f;
+        b->draw_rect(b->ctx, px, py, pw + h * 1.2f, h * 1.5f, 0, 0, 0, 0.55f * src_k, h * 0.4f);
+        if (pic) {
+            b->draw_canvas(b->ctx, pic->canvas, px + h * 0.6f + 2, py + h * 0.25f + 2, pw, h, 0, 0, 0, 0.6f * src_k);
+            b->draw_canvas(b->ctx, pic->canvas, px + h * 0.6f, py + h * 0.25f, pw, h, 1, 1, 1, src_k);
+        } else {
+            shadow_text(px + h * 0.6f, py + h * 0.25f, t, src_k);
+        }
     }
     if (vol_k > 0) {
         float tw, th;

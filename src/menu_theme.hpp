@@ -5,10 +5,10 @@
 #include <cstdint>
 
 namespace fm::menu {
-constexpr unsigned gradient[] = {0x915187ff, 0x5f3c67ff, 0x503359ff, 0x432b4fff};
-constexpr unsigned accent = 0xfd8ab4ff, ink = 0xf9f9f9ff, body = 0xe6e6e6ff;
-constexpr unsigned muted = 0xc4afc7ff, meter_track = 0x604666ff, cursor_color = 0xf8f7ffff;
-constexpr unsigned focus_fill = 0xf9f9f9ff, focus_ink=0x22222fff, stroke=0x24202bff;
+constexpr unsigned gradient[] = {0x2b281cff, 0x1e1d1cff, 0x171718ff, 0x111113ff};
+constexpr unsigned accent = 0xfed42bff, ink = 0xf9f9f9ff, body = 0xe8e8e8ff;
+constexpr unsigned muted = 0xb5b5bcff, meter_track = 0x36363cff, cursor_color = 0xf8f7ffff;
+constexpr unsigned focus_fill = 0xf9f9f9ff, focus_ink=0x161618ff, stroke=0x18181bff;
 constexpr float focus_w = .003f, focus_end = .36f;
 constexpr unsigned mix_rgb(unsigned a, unsigned b, float t) {
     unsigned out = 0xff;

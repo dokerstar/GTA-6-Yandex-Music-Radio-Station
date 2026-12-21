@@ -112,7 +112,7 @@ struct StockFaces {
             auto p=dir/stock_face_files[i];
             if(AddFontResourceExW(p.c_str(),FR_PRIVATE,nullptr)>0)files[i]=p.wstring();
             else{
-                const auto fallback=dir.parent_path()/L"fonts"/(i?L"BarlowCondensed-Bold.ttf":L"Barlow-SemiBold.ttf");
+                const auto fallback=dir.parent_path()/L"fonts"/(i?L"FiraSansCondensed-Bold.ttf":L"GolosText-SemiBold.ttf");
                 if(AddFontResourceExW(fallback.c_str(),FR_PRIVATE,nullptr)>0){
                     files[i]=fallback.wstring();
                     bundled[i]=true;
@@ -127,7 +127,7 @@ struct StockFaces {
     StockFaces &operator=(const StockFaces &)=delete;
     const wchar_t *face(int role) const {
         const int i = role>=2;
-        if(bundled[i])return i?L"Barlow Condensed":L"Barlow SemiBold";
+        if(bundled[i])return i?L"Fira Sans Condensed":L"Golos Text";
         return files[i].empty() ? nullptr : stock_face_names[i];
     }
 };

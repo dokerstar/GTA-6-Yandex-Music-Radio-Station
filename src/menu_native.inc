@@ -50,6 +50,8 @@ constexpr Placement settings_order[]={
     {"key_prev_source",controls_tab,keyboard_section,"Previous source"},
     {"key_vol_up",controls_tab,keyboard_section,"Volume up"},
     {"key_vol_down",controls_tab,keyboard_section,"Volume down"},
+    {"key_like",controls_tab,keyboard_section,"Like track"},
+    {"hotkeys_only_in_car",controls_tab,keyboard_section,"Hotkeys only in car"},
     {"key_scrub_fwd",controls_tab,keyboard_section,"Seek forward"},
     {"key_scrub_back",controls_tab,keyboard_section,"Rewind"},
     {"key_shuffle",controls_tab,keyboard_section,"Toggle shuffle"},
@@ -85,6 +87,7 @@ constexpr Placement settings_order[]={
     {"pad_vol_down",advanced_tab,pad_section,"Volume down","pad_wheel_vol_down"},
     {"pad_shuffle",advanced_tab,pad_section,"Toggle shuffle"},
     {"pad_repeat",advanced_tab,pad_section,"Repeat song"},
+    {"pad_like",advanced_tab,pad_section,"Like track"},
     {"pad_toggle",advanced_tab,pad_section,"Toggle Custom Radio"},
 };
 // The stock meter uses Value for the handle AND its integer readout.

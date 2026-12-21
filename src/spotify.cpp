@@ -12,6 +12,8 @@
 #include <mmdeviceapi.h>
 #include <psapi.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
+#include <winhttp.h>
 #include <winreg.h>
 
 #include <winrt/Windows.Foundation.h>
@@ -1030,6 +1032,200 @@ void spotify_start(LogFn log, const SpotifyConfig& cfg)
 }
 
 void spotify_window_closed() { g_quit=true; }
+
+
+namespace {
+
+std::string url_encode_utf8(const std::string& s)
+{
+    static constexpr char hex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(s.size() * 2);
+    for (unsigned char c : s) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back((char)c);
+        } else if (c == ' ') {
+            out.push_back('+');
+        } else {
+            out.push_back('%');
+            out.push_back(hex[c >> 4]);
+            out.push_back(hex[c & 15]);
+        }
+    }
+    return out;
+}
+
+bool winhttp_yandex_req(const wchar_t* method, const std::wstring& path, const std::string& token,
+                        int& status_out, std::string& body_out)
+{
+    status_out = 0;
+    body_out.clear();
+    HINTERNET ses = WinHttpOpen(L"GTA6-Yandex-Music-Radio/1.9.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!ses) return false;
+    WinHttpSetTimeouts(ses, 4000, 4000, 5000, 5000);
+    HINTERNET con = WinHttpConnect(ses, L"api.music.yandex.net", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!con) { WinHttpCloseHandle(ses); return false; }
+    HINTERNET req = WinHttpOpenRequest(con, method, path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                       WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    if (!req) { WinHttpCloseHandle(con); WinHttpCloseHandle(ses); return false; }
+    std::wstring hdr = L"Authorization: OAuth ";
+    for (unsigned char c : token) hdr.push_back((wchar_t)c);
+    hdr += L"\r\nAccept: application/json\r\n";
+    BOOL ok = WinHttpSendRequest(req, hdr.c_str(), (DWORD)hdr.size(), WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+    if (ok) ok = WinHttpReceiveResponse(req, nullptr);
+    if (ok) {
+        DWORD code = 0, sz = sizeof(code);
+        if (WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                WINHTTP_HEADER_NAME_BY_INDEX, &code, &sz, WINHTTP_NO_HEADER_INDEX))
+            status_out = (int)code;
+        DWORD avail = 0;
+        while (WinHttpQueryDataAvailable(req, &avail) && avail > 0) {
+            if (body_out.size() > 512 * 1024) break;
+            const size_t cur = body_out.size();
+            body_out.resize(cur + avail);
+            DWORD got = 0;
+            if (!WinHttpReadData(req, body_out.data() + cur, avail, &got) || got == 0) {
+                body_out.resize(cur);
+                break;
+            }
+            body_out.resize(cur + got);
+        }
+    }
+    WinHttpCloseHandle(req);
+    WinHttpCloseHandle(con);
+    WinHttpCloseHandle(ses);
+    return ok != FALSE;
+}
+
+std::string json_find_first_number_after(const std::string& json, const std::string& anchor, const std::string& key)
+{
+    size_t pos = anchor.empty() ? 0 : json.find(anchor);
+    if (pos == std::string::npos) return {};
+    pos = json.find(key, pos);
+    if (pos == std::string::npos) return {};
+    pos += key.size();
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == ':' || json[pos] == '"')) ++pos;
+    size_t end = pos;
+    while (end < json.size() && json[end] >= '0' && json[end] <= '9') ++end;
+    return end > pos ? json.substr(pos, end - pos) : std::string{};
+}
+
+struct YandexWinFind {
+    std::vector<DWORD> pids;
+    HWND top = nullptr;
+};
+
+BOOL CALLBACK find_yandex_hwnd_cb(HWND hwnd, LPARAM lp)
+{
+    auto* f = reinterpret_cast<YandexWinFind*>(lp);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (std::find(f->pids.begin(), f->pids.end(), pid) == f->pids.end()) return TRUE;
+    wchar_t cls[64]{};
+    GetClassNameW(hwnd, cls, 64);
+    if (wcsncmp(cls, L"Chrome_WidgetWin_", 17) != 0) return TRUE;
+    // Prefer the main app window (non-zero title or visible).
+    if (!f->top || IsWindowVisible(hwnd) || GetWindowTextLengthW(hwnd) > 0) {
+        f->top = hwnd;
+        if (IsWindowVisible(hwnd) && GetWindowTextLengthW(hwnd) > 0) return FALSE;
+    }
+    return TRUE;
+}
+
+bool send_yandex_desktop_like_key()
+{
+    YandexWinFind finder;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe{sizeof(pe)};
+    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+        if (_wcsicmp(pe.szExeFile, kYandexExe) == 0 ||
+            _wcsicmp(pe.szExeFile, L"yandex.music.exe") == 0 ||
+            _wcsicmp(pe.szExeFile, L"yandexmusic.exe") == 0) {
+            finder.pids.push_back(pe.th32ProcessID);
+        }
+    }
+    CloseHandle(snap);
+    if (finder.pids.empty()) return false;
+    EnumWindows(find_yandex_hwnd_cb, reinterpret_cast<LPARAM>(&finder));
+    if (!finder.top) return false;
+    HWND target = FindWindowExW(finder.top, nullptr, L"Chrome_RenderWidgetHostHWND", nullptr);
+    if (!target) target = finder.top;
+    // Physical scan code 0x21 = KeyF (Yandex Music desktop built-in LIKE shortcut, layout-independent).
+    const UINT scan = MapVirtualKeyW('F', MAPVK_VK_TO_VSC);
+    const LPARAM ldown = (LPARAM)(((scan ? scan : 0x21u) << 16) | 1u);
+    const LPARAM lup   = ldown | (1L << 30) | (1L << 31);
+    const BOOL ok1 = PostMessageW(target, WM_KEYDOWN, 'F', ldown);
+    const BOOL ok2 = PostMessageW(target, WM_KEYUP, 'F', lup);
+    if (g_log) g_log("yandex-music: posted KeyF like shortcut to desktop window (ok=%d/%d)", (int)ok1, (int)ok2);
+    return ok1 && ok2;
+}
+
+std::mutex g_ym_uid_mu;
+std::string g_ym_uid_token;
+std::string g_ym_uid_cached;
+
+} // namespace
+
+void spotify_like_yandex(const std::string& artist, const std::string& title, const std::string& token,
+                         std::function<void(bool ok, const std::string& message)> on_done)
+{
+    std::thread([artist, title, token, on_done = std::move(on_done)]() {
+        const std::string label = (!artist.empty() && !title.empty()) ? (artist + " - " + title)
+                                : !title.empty() ? title : artist;
+        if (!token.empty() && !label.empty()) {
+            std::string uid;
+            {
+                std::lock_guard<std::mutex> lk(g_ym_uid_mu);
+                if (g_ym_uid_token == token) uid = g_ym_uid_cached;
+            }
+            if (uid.empty()) {
+                int st = 0; std::string body;
+                if (winhttp_yandex_req(L"GET", L"/account/status", token, st, body) && st == 200) {
+                    uid = json_find_first_number_after(body, "\"account\"", "\"uid\"");
+                    if (!uid.empty()) {
+                        std::lock_guard<std::mutex> lk(g_ym_uid_mu);
+                        g_ym_uid_token = token;
+                        g_ym_uid_cached = uid;
+                    }
+                }
+            }
+            if (!uid.empty()) {
+                const std::string q = url_encode_utf8(label);
+                std::wstring spath = L"/search?type=track&page=0&text=";
+                for (unsigned char c : q) spath.push_back((wchar_t)c);
+                int st = 0; std::string body;
+                if (winhttp_yandex_req(L"GET", spath, token, st, body) && st == 200) {
+                    const std::string tid = json_find_first_number_after(body, "\"tracks\"", "\"id\"");
+                    if (!tid.empty()) {
+                        std::wstring lpath = L"/users/";
+                        for (unsigned char c : uid) lpath.push_back((wchar_t)c);
+                        lpath += L"/likes/tracks/add-multiple?track-ids=";
+                        for (unsigned char c : tid) lpath.push_back((wchar_t)c);
+                        int st2 = 0; std::string body2;
+                        if (winhttp_yandex_req(L"POST", lpath, token, st2, body2) && st2 >= 200 && st2 < 300) {
+                            if (g_log) g_log("yandex-music: liked track %s via API (%s)", tid.c_str(), label.c_str());
+                            if (on_done) on_done(true, "Liked: " + label);
+                            return;
+                        }
+                    }
+                }
+            }
+            if (g_log) g_log("yandex-music: API like failed, trying desktop shortcut fallback");
+        }
+        if (send_yandex_desktop_like_key()) {
+            if (on_done) on_done(true, label.empty() ? "Liked track" : ("Liked: " + label));
+            return;
+        }
+        if (on_done) {
+            on_done(false, token.empty()
+                ? "Like: open Yandex Music app or set yandex_music_token"
+                : "Like failed (check yandex_music_token)");
+        }
+    }).detach();
+}
 
 void spotify_stop()
 {

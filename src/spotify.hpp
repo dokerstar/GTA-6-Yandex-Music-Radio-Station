@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <functional>
 #include <vector>
 #include "spotify_selection.hpp"
 
@@ -65,5 +66,10 @@ void spotify_set_shuffle(bool on);
 void spotify_repeat(bool on, int times = 0);
 void spotify_set_volume(float v);         // 0..1, the player's volume in the Windows mixer
 SpotifyState spotify_state();
+// Like the current Yandex Music track asynchronously without stealing game focus.
+// Uses Yandex Music API when token is provided; otherwise posts the built-in KeyF shortcut
+// directly to the Yandex Music desktop window.
+void spotify_like_yandex(const std::string& artist, const std::string& title, const std::string& token,
+                         std::function<void(bool ok, const std::string& message)> on_done);
 
 } // namespace fm

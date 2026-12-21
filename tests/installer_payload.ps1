@@ -60,7 +60,7 @@ try {
             (Get-Content "$userDir\$VERSION_FILE" -Raw).Trim() -ne '1.6.2' -or (Test-Path "$userDir\fonts")) {
             throw 'Standalone install of a pre-font release failed'
         }
-        $mine = @('radio.ini','youtube.txt','music\mine.mp3','fonts\Barlow-SemiBold.ttf','radio-menu-theme\body.ttf')
+        $mine = @('radio.ini','youtube.txt','music\mine.mp3','fonts\GolosText-SemiBold.ttf','radio-menu-theme\body.ttf')
         New-Item -ItemType Directory -Force -Path "$userDir\fonts","$userDir\radio-menu-theme" | Out-Null
         foreach ($f in $mine) { Set-Content -LiteralPath "$userDir\$f" -Value "keep $f" -NoNewline }
         if (!(Install-Mod $bin)) { throw 'Legacy update failed' }
@@ -74,11 +74,11 @@ try {
         foreach ($case in 'missing-folder','partial','empty-font') {
             if ($case -eq 'partial') {
                 New-Item -ItemType Directory -Path "$legacyData\fonts" | Out-Null
-                Set-Content "$legacyData\fonts\barlow-OFL.txt" 'license'
+                Set-Content "$legacyData\fonts\OFL.txt" 'license'
             }
             if ($case -eq 'empty-font') {
-                Set-Content "$legacyData\fonts\BarlowCondensed-Bold.ttf" 'fixture'
-                New-Item -ItemType File -Path "$legacyData\fonts\Barlow-SemiBold.ttf" | Out-Null
+                Set-Content "$legacyData\fonts\FiraSansCondensed-Bold.ttf" 'fixture'
+                New-Item -ItemType File -Path "$legacyData\fonts\GolosText-SemiBold.ttf" | Out-Null
             }
             try { Copy-ModFiles $fixture $bin; throw "Accepted $case" }
             catch { if ($_.Exception.Message -notlike 'Incomplete radio package:*') { throw } }
@@ -104,7 +104,7 @@ try {
             if ((Get-Content -LiteralPath "$userDir\$f" -Raw) -cne "keep $f") { throw "Upgrade replaced $f" }
         }
         foreach ($f in 'gta6-custom-radio.asi','gta6-custom-radio\radio-menu-theme\heading.ttf',
-                       'gta6-custom-radio\radio-menu-theme\prompts\xbox-a.png','gta6-custom-radio\fonts\Barlow-SemiBold.ttf') {
+                       'gta6-custom-radio\radio-menu-theme\prompts\xbox-a.png','gta6-custom-radio\fonts\GolosText-SemiBold.ttf') {
             if ((Get-FileHash -LiteralPath "$bin\plugins\$f").Hash -ne (Get-FileHash -LiteralPath "$package\plugins\$f").Hash) {
                 throw "Missing or outdated file after upgrade: $f"
             }
@@ -140,7 +140,7 @@ try {
         }
     }
     function Assert-Fallback([string]$folder) {
-        foreach ($font in 'Barlow-SemiBold.ttf','BarlowCondensed-Bold.ttf','barlow-OFL.txt') {
+        foreach ($font in 'GolosText-SemiBold.ttf','FiraSansCondensed-Bold.ttf','OFL.txt') {
             $dest = Join-Path $folder "fonts\$font"
             $source = Join-Path $package "plugins\$DATA_NAME\fonts\$font"
             if (!(Get-Item -LiteralPath $dest).Length -or
@@ -407,7 +407,7 @@ try {
         } elseif (Test-Path -LiteralPath $worker) {
             throw 'Soloist worker installed on an unsupported runner'
         }
-        foreach ($item in 'radio.ini','fonts\Barlow-SemiBold.ttf','fonts\BarlowCondensed-Bold.ttf','..\gta6-custom-radio.asi') {
+        foreach ($item in 'radio.ini','fonts\GolosText-SemiBold.ttf','fonts\FiraSansCondensed-Bold.ttf','..\gta6-custom-radio.asi') {
             if (!(Get-Item -LiteralPath (Join-Path $folder $item)).Length) { throw "Incomplete clean install: $case $item" }
         }
         $mnk = Join-Path $cleanDir 'plugins\vise-mnk.asi'

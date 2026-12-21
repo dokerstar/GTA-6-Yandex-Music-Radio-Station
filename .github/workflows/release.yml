@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout VISE SDK (v0.9.1)
+        uses: actions/checkout@v4
+        with:
+          repository: letilav0/VISE
+          ref: 9fea479fcf67e9f4b1d04b67640e50acb59873b8
+          persist-credentials: false
+          path: vise-sdk-src
+
+      - name: Ensure Rust x86_64-pc-windows-msvc toolchain
+        shell: pwsh
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
+
+      - name: Build and install VISE SDK
+        shell: pwsh
+        run: |
+          cmake -S vise-sdk-src -B build/sdk -A x64
+          cmake --install build/sdk --prefix "${{ github.workspace }}/sdk-install"
+
+      - name: Build plugin and ABI/compat tests (Release x64)
+        shell: pwsh
+        run: |
+          cmake -S . -B build/mod -A x64 -DCMAKE_PREFIX_PATH="${{ github.workspace }}/sdk-install" -DVISE_ROOT="${{ github.workspace }}/vise-sdk-src"
+          cmake --build build/mod --config Release --target gta6-custom-radio gta6cr_vise_abi gta6cr_vise_compat --parallel
+
+      - name: Build menu tests (Release x64)
+        shell: pwsh
+        run: |
+          cmake -S tests -B build/tests -A x64
+          cmake --build build/tests --config Release --target gta6cr_menu_tests --parallel
+
+      - name: Run tests
+        shell: pwsh
+        run: |
+          .\build\mod\Release\gta6cr_vise_abi.exe .\build\mod\modules\Release\gta6-custom-radio.asi
+          .\build\mod\Release\gta6cr_vise_compat.exe .\package\plugins\gta6-custom-radio
+          .\build\tests\Release\gta6cr_menu_tests.exe .\package\plugins\gta6-custom-radio\radio.ini
+
+      - name: Package release archive
+        id: pkg
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v1.9.3-yandex" }
+          $stage = Join-Path $env:RUNNER_TEMP "release-stage"
+          $outDir = "dist"
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $stage, $outDir | Out-Null
+          Copy-Item "build\mod\modules\Release\gta6-custom-radio.asi" $stage
+          Copy-Item -Recurse "package\plugins\gta6-custom-radio" $stage
+          $zipName = "GTA-6-Yandex-Music-Radio-Station-$tag.zip"
+          $zipPath = Join-Path $outDir $zipName
+          Remove-Item -Force $zipPath -ErrorAction SilentlyContinue
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -CompressionLevel Optimal
+          Write-Output "zip_path=$zipPath" >> $env:GITHUB_OUTPUT
+          Write-Output "zip_name=$zipName" >> $env:GITHUB_OUTPUT
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.zip_name }}
+          path: ${{ steps.pkg.outputs.zip_path }}
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.pkg.outputs.zip_path }}
+          generate_release_notes: true

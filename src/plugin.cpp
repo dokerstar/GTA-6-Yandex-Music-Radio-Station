@@ -129,7 +129,7 @@ void flush_log_to_host()
 struct Config {
     bool radio_off_mode = false;     // mode=radio_off
     bool wheel_mode = true;          // mode=wheel: Custom station on the radio wheel
-    std::string station_name = "Yandex Music";
+    std::string station_name = "Яндекс Музыка";
     bool silence_clone = true;
     bool long_show = true;           // game_sound: Custom's hidden track is The Vault's 83-minute show, so it rarely changes
     bool custom_text = true;
@@ -160,10 +160,13 @@ struct Config {
     int  scrub_step = 5;                              // seconds per step
     int  key_scrub_fwd = 'O', key_scrub_back = 'U';
     int  key_shuffle = 0, key_repeat = 0;
+    int  key_like = VK_INSERT;
+    WORD pad_like = 0;
+    bool hotkeys_only_in_car = true;
     bool song_bar = true;                             // progress bar (needs the .luau script)
     float bar_x = 0.4350f, bar_y = 0.2850f, bar_w = 0.1220f, bar_h = 0.0055f, bar_text = 0.0250f;
     float speaker_bar_x = 0.4350f, speaker_bar_y = 0.2800f;   // the bar under a speaker's menu
-    uint32_t bar_color = 0xFD8AB4FF;                  // RRGGBBAA
+    uint32_t bar_color = 0xFED42BFF;                  // RRGGBBAA
     bool lyrics = false;                              // current line at the bottom of the screen (LRCLIB); off by default
     float lyrics_x = 0.50f, lyrics_y = 0.94f, lyrics_size = 0.021f;
     uint32_t lyrics_color = 0xFFD9A0FF, lyrics_bg = 0x00000000;   // RRGGBBAA
@@ -225,6 +228,7 @@ struct Config {
     bool yandex_music = true;                         // "Yandex Music" source on Custom
     std::string yandex_music_player = "auto";         // auto | app | browser
     bool yandex_music_launch = true;                  // start the Yandex Music app when its source is selected
+    std::string yandex_music_token;                   // optional OAuth token for liking tracks via API
     bool hide_uninstalled = true;                     // a source whose app is missing stays hidden (Spotify, TIDAL)
     float spotify_boost = 0.0f;                       // dB on top of Spotify's automatic level
     bool soloist_prepare_early = true, soloist_restore_volume = true;
@@ -269,7 +273,7 @@ const char kDefaultIni[] =
     "; mode = radio_off  Custom plays whenever the game radio is set to OFF on the radio wheel\n"
     "mode=wheel\n"
     "; wheel mode: name shown on the radio wheel\n"
-    "station_name=Yandex Music\n"
+    "station_name=Яндекс Музыка\n"
     "; 1 = Custom is played by the game's own sound engine (car, speakers, outside: real direction,\n"
     ";     distance, walls). Needs custom-index.lsix next to this file; dj-index.lsix there also keeps\n"
     ";     the DJ quiet on Custom. 0 = the plugin plays it itself (the settings marked [own player]).\n"
@@ -369,6 +373,10 @@ const char kDefaultIni[] =
     "key_prev_track=HOME\n"
     "key_vol_up==\n"
     "key_vol_down=-\n"
+    "key_like=INSERT\n"
+    "pad_like=\n"
+    "; 1 = only accept radio hotkeys in a vehicle or when the radio wheel is open (0 = always)\n"
+    "hotkeys_only_in_car=1\n"
     ";\n"
     "; Controller (XInput): RB LB A B X Y UP DOWN LEFT RIGHT BACK START LS RS joined with +\n"
 "; (toggle is only needed in hotkey mode, e.g. pad_toggle=LB+B)\n"
@@ -400,7 +408,7 @@ const char kDefaultIni[] =
     "bar_height=0.0055\n"
     "bar_text=0.0250\n"
     "; RRGGBB or RRGGBBAA\n"
-    "bar_color=FD8AB4\n"
+    "bar_color=FED42B\n"
     ";\n"
     "; lyrics: the current synced line at the bottom of the screen (needs internet; lyrics from lrclib.net).\n"
     "; x = 0.5 centres the line; y and size are fractions of the window height. color / bg: RRGGBB or\n"
@@ -528,6 +536,8 @@ const char kDefaultIni[] =
     "yandex_music_player=auto\n"
     "; 1 = start the Yandex Music app when you pick the source and no player is open\n"
     "yandex_music_launch=1\n"
+    "; optional Yandex Music OAuth token for liking tracks via API (works even in browser or tray)\n"
+    "yandex_music_token=\n"
     ";\n"
     "spotify=0\n"
     "spotify_player=auto\n"
@@ -732,6 +742,8 @@ bool parse_binding(Config& c, const std::string& k, const std::string& v)
     if (k == "KEY_SCRUB_BACK") { c.key_scrub_back = parse_key(v); return true; }
     if (k == "KEY_SHUFFLE") { c.key_shuffle = parse_key(v); return true; }
     if (k == "KEY_REPEAT") { c.key_repeat = parse_key(v); return true; }
+    if (k == "KEY_LIKE") { c.key_like = parse_key(v); return true; }
+    if (k == "PAD_LIKE") { c.pad_like = parse_pad(v); return true; }
     if (k == "PAD_WHEEL_VOL_UP") { c.pad_wheel_vol_up = parse_pad(v); return true; }
     if (k == "PAD_WHEEL_VOL_DOWN") { c.pad_wheel_vol_down = parse_pad(v); return true; }
     if (k == "PAD_WHEEL_PAUSE") { c.pad_wheel_pause = parse_pad(v); return true; }
@@ -808,6 +820,8 @@ Config parse_config(const std::string& text)
         else if (k == "YANDEX_MUSIC") c.yandex_music = atoi(v.c_str()) != 0;
         else if (k == "YANDEX_MUSIC_PLAYER") { c.yandex_music_player = v; for (auto& ch : c.yandex_music_player) ch = (char)tolower((unsigned char)ch); }
         else if (k == "YANDEX_MUSIC_LAUNCH") c.yandex_music_launch = atoi(v.c_str()) != 0;
+        else if (k == "YANDEX_MUSIC_TOKEN") c.yandex_music_token = v;
+        else if (k == "HOTKEYS_ONLY_IN_CAR") c.hotkeys_only_in_car = atoi(v.c_str()) != 0;
         else if (k == "HIDE_UNINSTALLED") c.hide_uninstalled = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_AUTO_DOWNLOAD") c.yt_auto_download = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_AUTO_UPDATE") c.yt_auto_update = atoi(v.c_str()) != 0;
@@ -1135,6 +1149,9 @@ std::wstring g_data_dir;               // plugins\gta6-custom-radio
 // A short message on screen (in the "Source: ..." spot), e.g. about a YouTube link being added.
 std::string g_note;
 unsigned long long g_note_ms = 0;
+std::mutex g_async_note_mu;
+std::string g_async_note;
+void post_async_note(const std::string& text) { std::lock_guard<std::mutex> lk(g_async_note_mu); g_async_note = text; }
 fm::menu::Menu g_menu;
 std::string key_label(int);
 void note(const std::string& text)
@@ -1913,6 +1930,7 @@ std::vector<fm::ControlHint> controls_list(bool in_car_custom, bool speaker = fa
     }
     if(custom)bind("Toggle shuffle",g_cfg.key_shuffle,pad_name(g_cfg.pad_shuffle));
     if(custom && (g_cfg.key_repeat || g_cfg.pad_repeat))bind("Repeat song",g_cfg.key_repeat,pad_name(g_cfg.pad_repeat));
+    if(custom && (g_cfg.key_like || g_cfg.pad_like))bind("Like track",g_cfg.key_like,pad_name(g_cfg.pad_like));
     if(!g_cfg.radio_off_mode)bind("Toggle Custom Radio",g_cfg.key_toggle,pad_name(g_cfg.pad_toggle));
     return c;
 }
@@ -2462,22 +2480,30 @@ void VISE_CALL on_tick(void*, double dt)
     const bool native = service_pause_menu(g_game_paused, focused);
     // Still sample edges while paused so closing Settings cannot replay them.
     static PlaybackGate playback_gate;
+    {
+        std::string pending;
+        { std::lock_guard<std::mutex> lk(g_async_note_mu); if (!g_async_note.empty()) pending.swap(g_async_note); }
+        if (!pending.empty()) note(pending);
+    }
+    static bool s_menu_open_last = false;
     const bool input=playback_gate.sample(playback_input_allowed(focused,g_game_paused,native),g_pad_now);
-    const bool k_toggle = (g_keys.pressed(g_cfg.key_toggle, focused) || pad_combo(g_cfg.pad_toggle)) && input;
-    const bool k_next = (g_keys.pressed(g_cfg.key_next, focused) || pad_combo(g_cfg.pad_next)) && input;
-    const bool k_prev = (g_keys.pressed(g_cfg.key_prev, focused) || pad_combo(g_cfg.pad_prev)) && input;
-    const bool k_pause = (g_keys.pressed(g_cfg.key_pause, focused) || pad_pause_pressed(GetTickCount64())) && input;
-    const bool k_ntrack = (g_keys.pressed(g_cfg.key_next_track, focused) || pad_combo(g_cfg.pad_next_track)) && input;
-    const bool k_ptrack = (g_keys.pressed(g_cfg.key_prev_track, focused) || pad_combo(g_cfg.pad_prev_track)) && input;
-    const bool k_up = (g_keys.pressed(g_cfg.key_vol_up, focused) || pad_combo(g_cfg.pad_vol_up)) && input;
-    const bool k_down = (g_keys.pressed(g_cfg.key_vol_down, focused) || pad_combo(g_cfg.pad_vol_down)) && input;
-    const bool k_shuffle = (g_keys.pressed(g_cfg.key_shuffle, focused) || pad_combo(g_cfg.pad_shuffle)) && input;
+    const bool hk = input && (!g_cfg.hotkeys_only_in_car || in_vehicle || s_menu_open_last);
+    const bool k_toggle = (g_keys.pressed(g_cfg.key_toggle, focused) || pad_combo(g_cfg.pad_toggle)) && hk;
+    const bool k_next = (g_keys.pressed(g_cfg.key_next, focused) || pad_combo(g_cfg.pad_next)) && hk;
+    const bool k_prev = (g_keys.pressed(g_cfg.key_prev, focused) || pad_combo(g_cfg.pad_prev)) && hk;
+    const bool k_pause = (g_keys.pressed(g_cfg.key_pause, focused) || pad_pause_pressed(GetTickCount64())) && hk;
+    const bool k_ntrack = (g_keys.pressed(g_cfg.key_next_track, focused) || pad_combo(g_cfg.pad_next_track)) && hk;
+    const bool k_ptrack = (g_keys.pressed(g_cfg.key_prev_track, focused) || pad_combo(g_cfg.pad_prev_track)) && hk;
+    const bool k_up = (g_keys.pressed(g_cfg.key_vol_up, focused) || pad_combo(g_cfg.pad_vol_up)) && hk;
+    const bool k_down = (g_keys.pressed(g_cfg.key_vol_down, focused) || pad_combo(g_cfg.pad_vol_down)) && hk;
+    const bool k_shuffle = (g_keys.pressed(g_cfg.key_shuffle, focused) || pad_combo(g_cfg.pad_shuffle)) && hk;
     // The anytime repeat on the wheel's hold-to-repeat button (say both on Square) must not also
     // fire on the open wheel: the press toggled it on and the hold toggled it off again, so repeat
     // never stuck on the wheel. That case is handled with the wheel holds below.
     const bool pad_repeat_on_hold = g_cfg.pad_repeat && g_cfg.pad_repeat == g_cfg.pad_wheel_hold_repeat;
     const bool k_repeat = (g_keys.pressed(g_cfg.key_repeat, focused) ||
-                           (!pad_repeat_on_hold && pad_combo(g_cfg.pad_repeat))) && input;
+                           (!pad_repeat_on_hold && pad_combo(g_cfg.pad_repeat))) && hk;
+    const bool k_like = (g_keys.pressed(g_cfg.key_like, focused) || pad_combo(g_cfg.pad_like)) && hk;
     check_youtube_txt();
     take_added_youtube();
     take_server_lists();
@@ -2532,6 +2558,11 @@ void VISE_CALL on_tick(void*, double dt)
     }
 
     if (k_pause && custom_selected_prev) { g_user_paused = !g_user_paused; logf("custom-radio: %s", g_user_paused ? "paused" : "playing"); }
+    if (k_like && custom_selected_prev) {
+        const fm::NowPlaying np = g_engine.now_playing();
+        fm::spotify_like_yandex(np.artist, np.title, g_cfg.yandex_music_token,
+                                [](bool, const std::string& msg) { post_async_note(msg); });
+    }
 
     // Observe the game's wheel and speaker queries even if text replacement
     // is off. The observer returns the original labels in compatibility mode.
@@ -2766,6 +2797,7 @@ void VISE_CALL on_tick(void*, double dt)
     const auto previous_edge=session.fade.edge;
     const bool was_exiting=session.fade.exiting;
     const bool menu_open=session.update(allowed,in_vehicle,opener_held,menu_seen,now,hud);
+    s_menu_open_last = menu_open || session.visible;
     if(session.fade.edge && (session.fade.edge!=previous_edge || was_exiting!=session.fade.exiting)){
         logf("radio HUD: %s %s, quick-select %s, last query %llu ms ago",
              in_vehicle?"car":"speaker",session.fade.exiting?"exit":"enter",
