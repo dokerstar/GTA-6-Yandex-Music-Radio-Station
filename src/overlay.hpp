@@ -140,6 +140,7 @@ struct OverlayState {
     // "Now playing" card after skipping to another song: bottom left, above where the game shows the
     // vehicle's name. np_x = its left edge, np_y = its bottom edge (fractions of the screen).
     std::string np_title, np_artist;
+    std::string np_heading = "NOW PLAYING";   // the card heading (language=ru: the Russian one)
     unsigned long long np_ms = 0;  // GetTickCount64() when it should show (0 = never)
     float np_hold_s = 4.0f;        // fully visible this long, then fades out over 0.5 s
     float np_x = 0.0165f, np_y = 0.695f;

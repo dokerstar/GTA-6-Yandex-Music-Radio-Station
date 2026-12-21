@@ -308,13 +308,13 @@ Cards layout(const OverlayState& s,float sw,float sh,bool controls,bool playing,
         const float ny=std::isfinite(s.np_y)?s.np_y:.695f;
         // Cover art: a square as tall as the text block, left of the heading and the song's text.
         const bool cover=s.np_cover && s.np_cover->w>0 && s.np_cover->h>0;
-        const float side=cover?std::floor(std::max(0.f,measure(heading,"NOW PLAYING").h+pad*1.65f+measure(title,"Ag").h+
+        const float side=cover?std::floor(std::max(0.f,measure(heading,s.np_heading).h+pad*1.65f+measure(title,"Ag").h+
             (s.np_artist.empty()?0.f:measure(body,"Ag").h+.13f*em)+pad*.8f-2*pad)):0.f;
         const float shift=side>0.f?side+pad*.8f:0.f;
         // Preserve the full-size card. Only shorten unusually long labels
         // that would extend into the active wheel's centre column.
         const float limit=std::max(em,(c.h && nx<.30f ? std::max(em,sw*(.333f-std::max(nx,0.f))-2*pad) : sw*.36f)-shift);
-        auto head=fit(heading,"NOW PLAYING",limit);
+        auto head=fit(heading,s.np_heading,limit);
         auto song=fit(title,caption(s.np_title),limit);
         auto artist=fit(body,caption(s.np_artist),limit,.83f);
         const float top=head.height+pad*1.65f;

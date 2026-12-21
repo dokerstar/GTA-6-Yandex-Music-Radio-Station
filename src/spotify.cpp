@@ -101,6 +101,230 @@ bool is_app(int target, const std::wstring& aumid)
     return target == 1 ? is_spotify_app(aumid) : target == 3 ? is_tidal_app(aumid) : target == 4 ? is_yandex_app(aumid) : apple_is_app(aumid);
 }
 
+// ---- mixer guard (rundll32 "<this .asi>",MixerGuard <game pid>) -----------------------------
+// While an app is recorded through the game, its mixer volume is turned almost to zero
+// (about -66 dB), and Windows remembers that level for the app. A normal exit gives the volume
+// back, but if the game ends without the plugin's shutdown (a crash, the process being killed),
+// the app can stay silent outside the game. Also, a new sound stream of the app can take the
+// remembered level. So:
+// - the level left by the recording is never taken as the app's own volume (MixerSession::own_level);
+// - every app the mod turns down is written to %LOCALAPPDATA%\gta6-custom-radio\mixer-guard.txt;
+// - a small separate process waits for the game to end, however it ends, and turns those apps back
+//   up (to the volume they had, or full volume), waiting for an app that isn't running to be opened;
+// - the next start of the game does the same check, in case the guard itself was closed.
+struct GuardShared {
+    volatile LONG count;
+    struct App { wchar_t exe[64]; float original; } apps[32];
+};
+DWORD g_game_pid = 0;                 // the game whose guard keeps the list (also set in the helper)
+HANDLE g_guard_map = nullptr;
+GuardShared* g_guard = nullptr;
+std::mutex g_guard_mu;
+
+std::wstring guard_name(DWORD pid) { return L"Local\\GTA6CustomRadio_MixerGuard_" + std::to_wstring(pid); }
+// Exists while a game with the plugin runs: a guard never turns apps up under a running game.
+const wchar_t* const kGameRunning = L"Local\\GTA6CustomRadio_GameRunning";
+
+std::wstring guard_file()
+{
+    wchar_t base[MAX_PATH] = {};
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    if (!n || n >= MAX_PATH) return {};
+    const std::wstring dir = std::wstring(base) + L"\\gta6-custom-radio";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir + L"\\mixer-guard.txt";
+}
+
+bool guard_map(DWORD pid, bool create)
+{
+    g_guard_map = create ? CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(GuardShared), guard_name(pid).c_str())
+                         : OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, guard_name(pid).c_str());
+    if (!g_guard_map) return false;
+    g_guard = static_cast<GuardShared*>(MapViewOfFile(g_guard_map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(GuardShared)));
+    if (!g_guard) { CloseHandle(g_guard_map); g_guard_map = nullptr; return false; }
+    if (create) memset(g_guard, 0, sizeof(GuardShared));
+    return true;
+}
+
+// The saved list: one line per app, "<original volume>\t<exe name>".
+std::vector<std::pair<std::wstring, float>> guard_read_file()
+{
+    std::vector<std::pair<std::wstring, float>> out;
+    const std::wstring path = guard_file();
+    FILE* f = path.empty() ? nullptr : _wfopen(path.c_str(), L"rb");
+    if (!f) return out;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        char* tab = strchr(line, '\t');
+        if (!tab) continue;
+        *tab = 0;
+        std::string name = tab + 1;
+        while (!name.empty() && (name.back() == '\n' || name.back() == '\r')) name.pop_back();
+        if (name.empty()) continue;
+        const int len = MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, nullptr, 0);
+        std::wstring w(len > 0 ? len - 1 : 0, L'\0');
+        if (len > 0) MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, w.data(), len);
+        out.push_back({w, (float)atof(line)});
+    }
+    fclose(f);
+    return out;
+}
+
+void guard_write_file_locked()
+{
+    const std::wstring path = guard_file();
+    if (path.empty() || !g_guard) return;
+    const LONG count = std::clamp<LONG>(LONG(g_guard->count), 0, 32);
+    if (count == 0) { DeleteFileW(path.c_str()); return; }
+    FILE* f = _wfopen(path.c_str(), L"wb");
+    if (!f) return;
+    for (LONG i = 0; i < count; ++i) {
+        char name[256] = {};
+        WideCharToMultiByte(CP_UTF8, 0, g_guard->apps[i].exe, -1, name, sizeof name, nullptr, nullptr);
+        fprintf(f, "%.4f\t%s\n", g_guard->apps[i].original, name);
+    }
+    fclose(f);
+}
+
+// Called whenever the mod turns an app's mixer session down to the recording level.
+void guard_mark(const std::wstring& exe, float original)
+{
+    if (exe.empty()) return;
+    std::lock_guard<std::mutex> lk(g_guard_mu);
+    if (!g_guard && g_game_pid) guard_map(g_game_pid, false);
+    if (!g_guard) return;
+    const LONG count = std::clamp<LONG>(LONG(g_guard->count), 0, 32);
+    for (LONG i = 0; i < count; ++i)
+        if (same_name(g_guard->apps[i].exe, exe)) return;
+    if (count >= 32) return;
+    wcsncpy_s(g_guard->apps[count].exe, exe.c_str(), _TRUNCATE);
+    g_guard->apps[count].original = MixerSession::own_level(original);
+    InterlockedExchange(&g_guard->count, count + 1);
+    guard_write_file_locked();
+}
+
+// Turns the listed apps' sessions that are still at the recording level back up. Returns, per app,
+// whether it has a sound session right now (seen: nothing more to do for it).
+std::vector<char> guard_heal(const std::vector<std::pair<std::wstring, float>>& apps)
+{
+    std::vector<char> seen(apps.size(), 0);
+    if (apps.empty()) return seen;
+    IMMDeviceEnumerator* en = nullptr;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator),
+                                reinterpret_cast<void**>(&en))))
+        return seen;
+    IMMDeviceCollection* devs = nullptr;
+    UINT ndev = 0;
+    if (SUCCEEDED(en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devs))) devs->GetCount(&ndev);
+    for (UINT d = 0; d < ndev; ++d) {
+        IMMDevice* dev = nullptr;
+        if (FAILED(devs->Item(d, &dev))) continue;
+        IAudioSessionManager2* mgr = nullptr;
+        if (SUCCEEDED(dev->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&mgr)))) {
+            IAudioSessionEnumerator* list = nullptr;
+            if (SUCCEEDED(mgr->GetSessionEnumerator(&list))) {
+                int count = 0;
+                list->GetCount(&count);
+                for (int i = 0; i < count; ++i) {
+                    IAudioSessionControl* ctl = nullptr;
+                    if (FAILED(list->GetSession(i, &ctl))) continue;
+                    IAudioSessionControl2* ctl2 = nullptr;
+                    if (SUCCEEDED(ctl->QueryInterface(__uuidof(IAudioSessionControl2), reinterpret_cast<void**>(&ctl2)))) {
+                        DWORD pid = 0;
+                        ctl2->GetProcessId(&pid);
+                        wchar_t path[MAX_PATH] = {};
+                        if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+                            DWORD n = MAX_PATH;
+                            QueryFullProcessImageNameW(h, 0, path, &n);
+                            CloseHandle(h);
+                        }
+                        std::wstring exe = path;
+                        exe = exe.substr(exe.find_last_of(L'\\') + 1);
+                        for (size_t a = 0; a < apps.size(); ++a) {
+                            if (!same_name(apps[a].first, exe)) continue;
+                            seen[a] = 1;
+                            ISimpleAudioVolume* vol = nullptr;
+                            if (SUCCEEDED(ctl->QueryInterface(__uuidof(ISimpleAudioVolume), reinterpret_cast<void**>(&vol)))) {
+                                float v = 0.f;
+                                if (SUCCEEDED(vol->GetMasterVolume(&v)) && MixerSession::left_quiet(v)) {
+                                    const float back = apps[a].second > 0.0011f && apps[a].second <= 1.f ? apps[a].second : 1.0f;
+                                    vol->SetMasterVolume(back, nullptr);
+                                }
+                                vol->Release();
+                            }
+                        }
+                        ctl2->Release();
+                    }
+                    ctl->Release();
+                }
+                list->Release();
+            }
+            mgr->Release();
+        }
+        dev->Release();
+    }
+    if (devs) devs->Release();
+    en->Release();
+    return seen;
+}
+
+std::vector<std::pair<std::wstring, float>> guard_list()
+{
+    std::vector<std::pair<std::wstring, float>> out;
+    std::lock_guard<std::mutex> lk(g_guard_mu);
+    if (!g_guard) return out;
+    const LONG count = std::clamp<LONG>(LONG(g_guard->count), 0, 32);
+    for (LONG i = 0; i < count; ++i) out.push_back({g_guard->apps[i].exe, g_guard->apps[i].original});
+    return out;
+}
+
+// Started once per game run, from the game (not from the helper).
+void guard_start()
+{
+    static HANDLE running = nullptr;
+    if (running) return;
+    running = CreateMutexW(nullptr, FALSE, kGameRunning);
+    g_game_pid = GetCurrentProcessId();
+    {
+        std::lock_guard<std::mutex> lk(g_guard_mu);
+        if (!guard_map(g_game_pid, true)) return;
+        // Apps left almost silent by an earlier run that crashed (and whose guard didn't run).
+        const auto left = guard_read_file();
+        if (!left.empty()) {
+            const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            const auto seen = guard_heal(left);
+            if (SUCCEEDED(co)) CoUninitialize();
+            LONG n = 0;
+            for (size_t i = 0; i < left.size() && n < 32; ++i)
+                if (!seen[i]) {   // not running now: the guard turns it up when it is opened
+                    wcsncpy_s(g_guard->apps[n].exe, left[i].first.c_str(), _TRUNCATE);
+                    g_guard->apps[n].original = left[i].second;
+                    ++n;
+                }
+            InterlockedExchange(&g_guard->count, n);
+            guard_write_file_locked();
+            L("media: checked the Windows volume mixer for apps left silent by an earlier run (%zu)", left.size());
+        }
+    }
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&guard_start), &self);
+    wchar_t path[MAX_PATH * 2] = {}, sys[MAX_PATH] = {};
+    GetModuleFileNameW(self, path, MAX_PATH * 2);
+    GetSystemDirectoryW(sys, MAX_PATH);
+    std::wstring cmd = L"\"" + std::wstring(sys) + L"\\rundll32.exe\" \"" + path + L"\",MixerGuard " + std::to_wstring(g_game_pid);
+    STARTUPINFOW si{sizeof si};
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    } else {
+        L("media: could not start the mixer guard (%lu); after a crash, turn the music app up in Windows' volume mixer",
+          GetLastError());
+    }
+}
+
+
 bool is_browser(const std::wstring& aumid)
 {
     const std::wstring a = lower(aumid);
@@ -204,6 +428,7 @@ int set_mixer_volume(MixerSessions& owner,const std::vector<std::wstring>& names
                                     entry.volume=vol;
                                     entry.due=0;
                                     if(entry.level.apply(vol,v,unmute))++changed;
+                                    if(MixerSession::left_quiet(v))guard_mark(exe,entry.level.original);
                                 }
                                 vol->Release();
                             }
@@ -1000,6 +1225,7 @@ void spotify_start(LogFn log, const SpotifyConfig& cfg)
     g_selection.apple_preferences(cfg.apple_player, cfg.apple_launch);
     g_selection.tidal_preferences("auto", cfg.tidal_launch);   // TIDAL: app only (no player choice)
     g_selection.yandex_preferences(cfg.yandex_player, cfg.yandex_launch);
+    guard_start();
     g_stopping = false;
     // Serialize potentially slow OS startup/teardown away from the tick, including rapid
     // off/on edits. Apple can retain its controller while only Spotify capture stops.
@@ -1265,6 +1491,7 @@ extern "C" __declspec(dllexport) void CALLBACK SpotifyHelperW(HWND, HINSTANCE, L
     if (!game) return;
     if (!map_shared(pid, false)) { CloseHandle(game); return; }
     g_in_helper = true;
+    g_game_pid = pid;
     g_log = &helper_log;
     g_quit = false;
     std::thread worker(run);
@@ -1306,6 +1533,44 @@ extern "C" __declspec(dllexport) void CALLBACK SpotifyHelperW(HWND, HINSTANCE, L
     worker.join();
     unmap_shared();
     CloseHandle(game);
+}
+
+// Entry point of the mixer guard: rundll32 "<plugin>.asi",MixerGuard <game pid>. Waits for the game to
+// end, however it ends, then turns the apps it left almost silent back up (see guard_start).
+extern "C" __declspec(dllexport) void CALLBACK MixerGuardW(HWND, HINSTANCE, LPWSTR args, int)
+{
+    using namespace fm;
+    const DWORD pid = wcstoul(args, nullptr, 10);
+    HANDLE game = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (!game) return;
+    if (!guard_map(pid, false)) { CloseHandle(game); return; }   // keeps the list alive after the game ends
+    WaitForSingleObject(game, INFINITE);
+    CloseHandle(game);
+    Sleep(1500);   // a normal exit has restored the mixer itself by now
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    auto apps = guard_list();
+    // An app that isn't running has no sound session to turn up: wait for it to be opened (up to 12 h).
+    for (ULONGLONG until = GetTickCount64() + 12ull * 3600 * 1000; !apps.empty() && GetTickCount64() < until; Sleep(2000)) {
+        // The game runs again: leave the mixer to it (an app it records must stay quiet) and try later.
+        if (HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, kGameRunning)) { CloseHandle(m); continue; }
+        const auto seen = guard_heal(apps);
+        std::vector<std::pair<std::wstring, float>> left;
+        for (size_t i = 0; i < apps.size(); ++i) if (!seen[i]) left.push_back(apps[i]);
+        if (left.size() != apps.size()) {
+            std::lock_guard<std::mutex> lk(g_guard_mu);
+            if (g_guard) {
+                memset(g_guard, 0, sizeof(GuardShared));
+                for (size_t i = 0; i < left.size() && i < 32; ++i) {
+                    wcsncpy_s(g_guard->apps[i].exe, left[i].first.c_str(), _TRUNCATE);
+                    g_guard->apps[i].original = left[i].second;
+                }
+                InterlockedExchange(&g_guard->count, (LONG)std::min<size_t>(left.size(), 32));
+                guard_write_file_locked();
+            }
+        }
+        apps.swap(left);
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
 }
 
 namespace fm {

@@ -33,6 +33,7 @@
 {"key_like","Keyboard: like track","Controls","INSERT","key","",0,0,false,Tier::regular,"Like the current Yandex Music track without leaving the game."},
 {"pad_like","Controller: like track","Controls","","pad","",0,0,false,Tier::advanced,"Like the current Yandex Music track with a controller button."},
 {"hotkeys_only_in_car","Hotkeys only in car","Controls","1","bool","",0,0,false,Tier::regular,"Only use radio hotkeys in a vehicle or when the radio wheel is open."},
+{"language","Overlay language","Wheel & appearance","ru","choice","ru|en",0,0,false,Tier::ini,"Language of the overlay cards, controls legend and notes: ru or en."},
 {"pad_toggle","Controller: toggle","Controls","","pad","",0,0,false,Tier::advanced,"Turn Custom Radio on or off in a vehicle."},
 {"pad_pause","Controller: pause","Controls","","pad","",0,0,false,Tier::regular,"Pause or resume playback while tuned to Custom Radio."},
 {"pad_next_track","Controller: next track","Controls","","pad","",0,0,false,Tier::regular,"Skip to the next song while tuned to Custom Radio."},

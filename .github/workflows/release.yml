@@ -67,6 +67,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage, $outDir | Out-Null
           Copy-Item "build\mod\modules\Release\gta6-custom-radio.asi" $stage
           Copy-Item -Recurse "package\plugins\gta6-custom-radio" $stage
+          Copy-Item "install.bat", "LICENSE" $stage
           $zipName = "GTA-6-Yandex-Music-Radio-Station-$tag.zip"
           $zipPath = Join-Path $outDir $zipName
           Remove-Item -Force $zipPath -ErrorAction SilentlyContinue

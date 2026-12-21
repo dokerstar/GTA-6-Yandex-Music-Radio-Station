@@ -47,6 +47,7 @@
 #include "lyrics.hpp"
 #include "cover_art.hpp"
 #include "wheel_hold.hpp"
+#include "overlay_lang.hpp"
 
 #include <vise_game.hpp>
 
@@ -163,6 +164,7 @@ struct Config {
     int  key_like = VK_INSERT;
     WORD pad_like = 0;
     bool hotkeys_only_in_car = true;
+    std::string language = "ru";                     // overlay language: ru (default) or en
     bool song_bar = true;                             // progress bar (needs the .luau script)
     float bar_x = 0.4350f, bar_y = 0.2850f, bar_w = 0.1220f, bar_h = 0.0055f, bar_text = 0.0250f;
     float speaker_bar_x = 0.4350f, speaker_bar_y = 0.2800f;   // the bar under a speaker's menu
@@ -377,6 +379,9 @@ const char kDefaultIni[] =
     "pad_like=\n"
     "; 1 = only accept radio hotkeys in a vehicle or when the radio wheel is open (0 = always)\n"
     "hotkeys_only_in_car=1\n"
+    ";\n"
+    "; Overlay language: ru (Russian, default) or en (English)\n"
+    "language=ru\n"
     ";\n"
     "; Controller (XInput): RB LB A B X Y UP DOWN LEFT RIGHT BACK START LS RS joined with +\n"
 "; (toggle is only needed in hotkey mode, e.g. pad_toggle=LB+B)\n"
@@ -822,6 +827,7 @@ Config parse_config(const std::string& text)
         else if (k == "YANDEX_MUSIC_LAUNCH") c.yandex_music_launch = atoi(v.c_str()) != 0;
         else if (k == "YANDEX_MUSIC_TOKEN") c.yandex_music_token = v;
         else if (k == "HOTKEYS_ONLY_IN_CAR") c.hotkeys_only_in_car = atoi(v.c_str()) != 0;
+        else if (k == "LANGUAGE") { c.language = v; for (auto& ch : c.language) ch = (char)tolower((unsigned char)ch); fm::overlay_language(c.language); }
         else if (k == "HIDE_UNINSTALLED") c.hide_uninstalled = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_AUTO_DOWNLOAD") c.yt_auto_download = atoi(v.c_str()) != 0;
         else if (k == "YOUTUBE_AUTO_UPDATE") c.yt_auto_update = atoi(v.c_str()) != 0;
@@ -1932,6 +1938,7 @@ std::vector<fm::ControlHint> controls_list(bool in_car_custom, bool speaker = fa
     if(custom && (g_cfg.key_repeat || g_cfg.pad_repeat))bind("Repeat song",g_cfg.key_repeat,pad_name(g_cfg.pad_repeat));
     if(custom && (g_cfg.key_like || g_cfg.pad_like))bind("Like track",g_cfg.key_like,pad_name(g_cfg.pad_like));
     if(!g_cfg.radio_off_mode)bind("Toggle Custom Radio",g_cfg.key_toggle,pad_name(g_cfg.pad_toggle));
+    for (auto& h : c) h.action = fm::tr_control(h.action);
     return c;
 }
 bool g_engine_started = false;
@@ -3108,15 +3115,16 @@ void VISE_CALL on_tick(void*, double dt)
         o.vol_hold_s = g_cfg.vol_bar_seconds;
         o.vol_h = g_cfg.vol_bar_height;
         // A note (e.g. a YouTube link being added) or the source just switched to, whichever is newer.
-        if (g_note_ms > g_source_ms) o.source = g_note;
-        else o.source = "Source: " + narrow(g_engine.station_name(g_engine.station_index()));
+        if (g_note_ms > g_source_ms) o.source = fm::tr_note(g_note);
+        else o.source = fm::tr_note("Source: " + narrow(g_engine.station_name(g_engine.station_index())));
         o.xbox_names = xbox_names();
         o.game_w = g_game_w;
         o.game_h = g_game_h;
+        o.np_heading = fm::tr("NOW PLAYING", "СЕЙЧАС ИГРАЕТ");
         o.wheel_open = g_cfg.show_controls && input && (wheel_visible || speaker);
         if (o.wheel_open) {
             o.controls = controls_list(g_custom_live,speaker);
-            o.controls_title = (g_custom_live || speaker) ? "CUSTOM RADIO CONTROLS" : "RADIO CONTROLS";
+            o.controls_title = (g_custom_live || speaker) ? fm::tr("CUSTOM RADIO CONTROLS", "УПРАВЛЕНИЕ РАДИО") : fm::tr("RADIO CONTROLS", "УПРАВЛЕНИЕ РАДИО");
         }
         o.source_ms = std::max(g_source_ms, g_note_ms);
         o.wheel_source=o.source_ms && o.source_ms==menu_source_ms;

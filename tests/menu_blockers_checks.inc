@@ -75,6 +75,18 @@ static int check_blockers(const fs::path& root) {
     REQUIRE(app.level==.35f && app.mute);
     app.unreadable=true;
     REQUIRE(!a.apply(&app,.1f,true) && app.mute && app.level==.35f);
+    // An app left at the recording level by an earlier run (crash) comes back at full volume, not silent.
+    decltype(app) stuck{.0005f,FALSE};
+    fm::MixerSession s;
+    REQUIRE(s.apply(&stuck,.2f,false));
+    s.restore(&stuck);
+    REQUIRE(stuck.level==1.0f);
+    decltype(app) quiet_user{0.f,FALSE};    fm::MixerSession q;
+    REQUIRE(q.apply(&quiet_user,.2f,false));
+    q.restore(&quiet_user);
+    REQUIRE(quiet_user.level==0.f);
+    REQUIRE(!fm::MixerSession::left_quiet(0.f) && !fm::MixerSession::left_quiet(.01f) && fm::MixerSession::left_quiet(.0005f));
+
 
     fm::SpotifySelection policy;
     policy.preferences("auto",true);
