@@ -21,6 +21,8 @@ if not exist "%~dp0gta6-custom-radio.asi" (
 call :check_game
 if "!GAME_RUNNING!"=="1" goto :running
 
+set "TARGET=%LOCALAPPDATA%\VODKA\plugins"
+if exist "!TARGET!\." goto :found
 set "TARGET=%LOCALAPPDATA%\AmericasLauncher\sources\vodka\target\release\plugins"
 if exist "!TARGET!\." goto :found
 

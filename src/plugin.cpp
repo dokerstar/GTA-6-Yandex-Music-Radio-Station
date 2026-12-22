@@ -49,6 +49,9 @@
 #include "level.hpp"
 #include "lyrics.hpp"
 #include "cover_art.hpp"
+#include "ym_audio_dsp.hpp"
+#include "ym_cover_art.hpp"
+#include "ym_bpm.hpp"
 #include "wheel_hold.hpp"
 #include "overlay_lang.hpp"
 
@@ -191,6 +194,10 @@ struct Config {
     int  lyrics_offset_ms = 0;                        // positive delays the lyrics
     std::string lyrics_font;                          // font face; empty = Segoe UI / Microsoft YaHei UI
     bool cover_art = true;                            // the song's cover picture on the "Now playing" card
+    bool cover_art_on_wheel = true;                   // show current track cover art directly on the radio wheel
+    bool live_lufs = true;                            // real-time ITU-R BS.1770-4 LUFS normalization + soft limiter
+    float live_lufs_target = -14.0f;                  // target loudness in LUFS (-23..-6, default -14)
+    bool live_bpm = true;                             // feed real-time BPM to GTA VI for in-car animations
     bool wheel_volume = true;                         // Y/B on the open radio wheel = volume
     bool show_controls = true;                        // controls box in the bottom-left while the wheel is open
     int button_names = 0;                             // 0 = from the controller in use, 1 = PlayStation, 2 = Xbox
@@ -475,6 +482,10 @@ const char kDefaultIni[] =
     "; Local songs: cover.jpg / folder.png next to the song, or the cover in the file's own tags.\n"
     "; Streaming apps: the picture the player publishes to Windows' media controls. 0 = text only.\n"
     "cover_art=1\n"
+    "cover_art_on_wheel=1\n"
+    "live_lufs=1\n"
+    "live_lufs_target=-14\n"
+    "live_bpm=1\n"
     ";\n"
     "; volume on the radio wheel: while the wheel is open, the configured buttons change the volume of the\n"
     "; station playing (Custom's own volume, or the game radio's). A vertical bar under the song\n"
@@ -967,6 +978,10 @@ Config parse_config(const std::string& text)
         else if (k == "LYRICS_OFFSET_MS") c.lyrics_offset_ms = std::clamp(atoi(v.c_str()), -10000, 10000);
         else if (k == "LYRICS_FONT") c.lyrics_font = trim(v);
         else if (k == "COVER_ART") c.cover_art = atoi(v.c_str()) != 0;
+        else if (k == "COVER_ART_ON_WHEEL") c.cover_art_on_wheel = atoi(v.c_str()) != 0;
+        else if (k == "LIVE_LUFS") c.live_lufs = atoi(v.c_str()) != 0;
+        else if (k == "LIVE_LUFS_TARGET") c.live_lufs_target = std::clamp((float)atof(v.c_str()), -23.0f, -6.0f);
+        else if (k == "LIVE_BPM") c.live_bpm = atoi(v.c_str()) != 0;
     });
     // A preset replaces every binding, including ones the file leaves out or spells twice.
     if (preset) {
@@ -2469,6 +2484,7 @@ const ExtraStation* extra_by_hash(uint32_t h)
 }
 fm::Lyrics g_lyrics;
 fm::CoverArt g_cover;
+ym::WheelCoverArt g_wheel_cover;
 // Repeat the song playing now (or stop repeating it): repeat_count more times, 0 = until stopped.
 // how: what asked for it, for the log ("held on the wheel", "shortcut").
 void toggle_repeat(const char* how)
@@ -4916,7 +4932,8 @@ void VISE_CALL on_tick(void*, double dt)
         o.np_y = g_cfg.now_playing_y;
         // Cover art: the song's picture for the "Now playing" card (a cover picture next to the file, the
         // file's own cover art, or the streaming app's picture). Loaded once per song by the worker.
-        if (g_cfg.cover_art && (g_custom_live || x_here()) && !np.title.empty()) {
+        std::shared_ptr<const fm::CoverImage> ym_cover;
+        if ((g_cfg.cover_art || g_cfg.cover_art_on_wheel) && (g_custom_live || x_here()) && !np.title.empty()) {
             std::wstring file = np.file;
             std::string key;
             // One of your stations: its logo for a song without a picture (in a group, the logo of the station playing).
@@ -4931,8 +4948,16 @@ void VISE_CALL on_tick(void*, double dt)
                        (np.art ? std::to_string(reinterpret_cast<size_t>(np.art.get())) : "-");
             const std::string what = np.artist.empty() ? np.title : np.artist + " - " + np.title;
             if (!fallback.empty()) key += "\x1f" + narrow(fallback);
-            o.np_cover = g_cover.tick(key, file, np.art, what, fallback);
+            ym_cover = g_cover.tick(key, file, np.art, what, fallback);
+            if (g_cfg.cover_art) o.np_cover = ym_cover;
         }
+        g_wheel_cover.set_enabled(g_cfg.cover_art_on_wheel);
+        g_wheel_cover.tick((g_custom_live && !np.title.empty() && !g_ad_hold) ? ym_cover : nullptr);
+        ym::dsp_set_lufs(g_cfg.live_lufs, g_cfg.live_lufs_target);
+        ym::bpm_set_enabled(g_cfg.live_bpm);
+        ym::bpm_hook_retry(&logf);
+        ym::bpm_set_playing(g_custom_live && !np.title.empty() && !g_ad_hold);
+        { static uint64_t s_ym_seq = 0; const uint64_t sq = cur_engine().now_playing_seq(); if (sq != s_ym_seq) { s_ym_seq = sq; ym::dsp_notify_track_change(); } }
         // A card can start later in this tick than the wheel sample.
         // Track the real session even with Show Controls disabled, including
         // the exit animation, so no radar is inserted under a fading legend.
@@ -5493,6 +5518,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     g_data_dir = dir;
     g_lyrics.start(&logf, dir);
     g_cover.start(&logf);
+    g_wheel_cover.start(&logf);
+    ym::bpm_hook_install(&logf);
     g_yt_txt_time = file_time(dir + L"\\youtube.txt");
     const auto startup_source_limit = library_slot_limit();
     for (auto& s : load_youtube(dir + L"\\youtube.txt")) {
@@ -5802,6 +5829,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         fm::spotify_set_media_app(g_cfg.media_app || x_media[4]);
         fm::spotify_start(&logf, sc);
         fm::spotcap_set_boost_db(g_cfg.spotify_boost);
+        ym::dsp_set_lufs(g_cfg.live_lufs, g_cfg.live_lufs_target);
+        ym::bpm_set_enabled(g_cfg.live_bpm);
+        g_wheel_cover.set_enabled(g_cfg.cover_art_on_wheel);
         fm::spotcap_set_apple_boost_db(g_cfg.apple_music_boost);
         fm::game_feed_set_boost_db(g_cfg.music_boost);
     }
@@ -5912,6 +5942,8 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     fm::overlay_stop();
     g_lyrics.stop();
     g_cover.stop();
+    g_wheel_cover.stop();
+    ym::bpm_hook_stop();
     fm::yt_stop();
     fm::plex_stop();
     remember_position(true);

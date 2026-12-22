@@ -1401,6 +1401,18 @@ void RadioEngine::worker()
                 spot_song = ~0u;
                 publish_title(app, app, std::string("Open ") + app + " to play");
             }
+            // The picture can arrive after the song (Yandex Music): show it when it turns up.
+            if (sp.found && sp.song_id == spot_song && sp.art && !sp.title.empty()) {
+                bool late_art = false;
+                {
+                    std::lock_guard<std::mutex> lk(title_mx_);
+                    late_art = np_.art != sp.art && np_.title == sp.title;
+                }
+                if (late_art) {
+                    const std::string text = sp.artist.empty() ? sp.title : sp.artist + " - " + sp.title;
+                    publish_title(text, sp.title, sp.artist, {}, sp.art);
+                }
+            }
             if (sp.found && sp.song_id != spot_song) {
                 spot_song = sp.song_id;
                 if (sp.title.empty()) {

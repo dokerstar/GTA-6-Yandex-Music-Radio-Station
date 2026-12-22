@@ -38,6 +38,7 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <cstdlib>
 
 namespace fm {
 namespace {
@@ -110,7 +111,7 @@ bool is_app(int target, const std::wstring& aumid)
     return target == 1 ? is_spotify_app(aumid) : target == 3 ? is_tidal_app(aumid) : apple_is_app(aumid);
 }
 
-// ---- mixer guard (rundll32 "<this .asi>",MixerGuard <game pid>) -----------------------------
+// ---- mixer guard (in the game process) ------------------------------------------------------
 // While an app is recorded through the game, its mixer volume is turned almost to zero
 // (about -66 dB), and Windows remembers that level for the app. A normal exit gives the volume
 // back, but if the game ends without the plugin's shutdown (a crash, the process being killed),
@@ -118,9 +119,11 @@ bool is_app(int target, const std::wstring& aumid)
 // remembered level. So:
 // - the level left by the recording is never taken as the app's own volume (MixerSession::own_level);
 // - every app the mod turns down is written to %LOCALAPPDATA%\gta6-custom-radio\mixer-guard.txt;
-// - a small separate process waits for the game to end, however it ends, and turns those apps back
-//   up (to the volume they had, or full volume), waiting for an app that isn't running to be opened;
-// - the next start of the game does the same check, in case the guard itself was closed.
+// - if the game crashes, an unhandled-exception filter in the game process turns those apps back up
+//   (to the volume they had, or full volume) before the process ends; it then passes the crash on;
+// - a normal exit turns them back up itself (the controller restores the mixer when it stops);
+// - if the game is killed and neither could run, the next start of the game does the same check.
+// No separate process is started: Windows Defender flags a separate process that loads an unsigned .asi.
 struct GuardShared {
     volatile LONG count;
     struct App { wchar_t exe[64]; float original; } apps[32];
@@ -287,17 +290,22 @@ std::vector<std::pair<std::wstring, float>> guard_list()
     return out;
 }
 
+void guard_install_crash_filter();
+void guard_install_exit_hooks();
+
 // Started once per game run, from the game (not from the helper).
 void guard_start()
 {
     static HANDLE running = nullptr;
     if (running) return;
     running = CreateMutexW(nullptr, FALSE, kGameRunning);
+    guard_install_crash_filter();
+    guard_install_exit_hooks();
     g_game_pid = GetCurrentProcessId();
     {
         std::lock_guard<std::mutex> lk(g_guard_mu);
         if (!guard_map(g_game_pid, true)) return;
-        // Apps left almost silent by an earlier run that crashed (and whose guard didn't run).
+        // Apps left almost silent by an earlier run that crashed or was killed.
         const auto left = guard_read_file();
         if (!left.empty()) {
             const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -305,7 +313,7 @@ void guard_start()
             if (SUCCEEDED(co)) CoUninitialize();
             LONG n = 0;
             for (size_t i = 0; i < left.size() && n < 32; ++i)
-                if (!seen[i]) {   // not running now: the guard turns it up when it is opened
+                if (!seen[i]) {   // not running now: a later start checks it again
                     wcsncpy_s(g_guard->apps[n].exe, left[i].first.c_str(), _TRUNCATE);
                     g_guard->apps[n].original = left[i].second;
                     ++n;
@@ -315,22 +323,113 @@ void guard_start()
             L("media: checked the Windows volume mixer for apps left silent by an earlier run (%zu)", left.size());
         }
     }
-    HMODULE self = nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                       reinterpret_cast<LPCWSTR>(&guard_start), &self);
-    wchar_t path[MAX_PATH * 2] = {}, sys[MAX_PATH] = {};
-    GetModuleFileNameW(self, path, MAX_PATH * 2);
-    GetSystemDirectoryW(sys, MAX_PATH);
-    std::wstring cmd = L"\"" + std::wstring(sys) + L"\\rundll32.exe\" \"" + path + L"\",MixerGuard " + std::to_wstring(g_game_pid);
-    STARTUPINFOW si{sizeof si};
-    PROCESS_INFORMATION pi{};
-    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    } else {
-        L("media: could not start the mixer guard (%lu); after a crash, turn the music app up in Windows' volume mixer",
-          GetLastError());
+}
+
+// Crash recovery inside the game process. Reads the saved list without locks (the crashing thread
+// may hold them) and turns the listed apps that are still at the recording level back up.
+void guard_crash_restore()
+{
+    const std::wstring path = guard_file();
+    if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    const auto left = guard_read_file();
+    if (left.empty()) return;
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const auto seen = guard_heal(left);
+    if (SUCCEEDED(co)) CoUninitialize();
+    std::vector<std::pair<std::wstring, float>> rest;
+    for (size_t i = 0; i < left.size(); ++i)
+        if (!seen[i]) rest.push_back(left[i]);   // not running now: the next start checks it again
+    if (rest.empty()) { DeleteFileW(path.c_str()); return; }
+    if (rest.size() == left.size()) return;
+    if (FILE* f = _wfopen(path.c_str(), L"wb")) {
+        for (const auto& [exe, original] : rest) {
+            char name[256] = {};
+            WideCharToMultiByte(CP_UTF8, 0, exe.c_str(), -1, name, sizeof name, nullptr, nullptr);
+            fprintf(f, "%.4f\t%s\n", original, name);
+        }
+        fclose(f);
     }
+}
+
+LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter = nullptr;
+volatile LONG g_crash_restored = 0;
+
+LONG WINAPI guard_crash_filter(EXCEPTION_POINTERS* info)
+{
+    if (InterlockedExchange(&g_crash_restored, 1) == 0) guard_crash_restore();
+    // Never swallow the crash: hand it to the filter that was installed before ours.
+    if (g_prev_filter && g_prev_filter != &guard_crash_filter) return g_prev_filter(info);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void guard_install_crash_filter()
+{
+    static bool installed = false;
+    if (installed) return;
+    installed = true;
+    g_prev_filter = SetUnhandledExceptionFilter(&guard_crash_filter);
+}
+
+// Normal exit without the plugin's shutdown (the runner ends the process itself): the C runtime
+// runs atexit handlers during ExitProcess, while COM audio calls still work. Idempotent.
+void guard_exit_restore()
+{
+    guard_crash_restore();
+}
+
+// The game's main window (visible, unowned, not one of the plugin's overlay windows).
+BOOL CALLBACK guard_find_window(HWND w, LPARAM out)
+{
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid != GetCurrentProcessId() || !IsWindowVisible(w) || GetWindow(w, GW_OWNER)) return TRUE;
+    wchar_t cls[64] = {};
+    GetClassNameW(w, cls, 64);
+    if (!wcsncmp(cls, L"GTA6CR_", 7)) return TRUE;
+    RECT r{};
+    GetClientRect(w, &r);
+    if (r.right - r.left < 320) return TRUE;
+    *reinterpret_cast<HWND*>(out) = w;
+    return FALSE;
+}
+
+HWND g_exit_hwnd = nullptr;
+WNDPROC g_exit_prev_proc = nullptr;
+
+LRESULT CALLBACK guard_exit_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    // Closing the window (Exit Game, Alt+F4, the close button): give the apps their volume back
+    // before the game tears down, in case the process is then ended without any cleanup.
+    if (m == WM_CLOSE || m == WM_DESTROY || m == WM_NCDESTROY || (m == WM_ENDSESSION && w) ||
+        (m == WM_SYSCOMMAND && (w & 0xFFF0) == SC_CLOSE))
+        guard_crash_restore();
+    const WNDPROC prev = g_exit_prev_proc;
+    return prev ? CallWindowProcW(prev, h, m, w, l) : DefWindowProcW(h, m, w, l);
+}
+
+// Subclasses the game window once it exists (checked from the controller every ~250 ms).
+void guard_hook_window()
+{
+    if (g_in_helper) return;
+    if (g_exit_hwnd && IsWindow(g_exit_hwnd) &&
+        reinterpret_cast<WNDPROC>(GetWindowLongPtrW(g_exit_hwnd, GWLP_WNDPROC)) == &guard_exit_wndproc)
+        return;
+    if (g_exit_hwnd && IsWindow(g_exit_hwnd)) return;   // someone else subclassed after us: leave it
+    HWND game = nullptr;
+    EnumWindows(guard_find_window, reinterpret_cast<LPARAM>(&game));
+    if (!game) return;
+    const LONG_PTR prev = SetWindowLongPtrW(game, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&guard_exit_wndproc));
+    if (!prev) return;
+    g_exit_prev_proc = reinterpret_cast<WNDPROC>(prev);
+    g_exit_hwnd = game;
+}
+
+void guard_install_exit_hooks()
+{
+    static bool installed = false;
+    if (installed || g_in_helper) return;
+    installed = true;
+    std::atexit(&guard_exit_restore);
 }
 
 
@@ -801,6 +900,10 @@ void run()
     }
     std::wstring last_key, last_aumid;
     unsigned song_id = 0;
+    // Cover art retry: Yandex Music often publishes the title first and the picture up to ~1-2 s later.
+    int art_tries = 0;
+    ULONGLONG art_retry_at = 0;
+    bool art_have = false;
     // Repeat (issue #57). Spotify accepts Windows' repeat-one request and then ignores it, so the
     // controller repeats the song itself: just before it ends, back to its start. Each jump is one
     // more play; rep_left -1 = until stopped. A new song (a skip) ends it.
@@ -828,6 +931,8 @@ void run()
     std::uint64_t mixer_deadline = 0;
     bool had_native_mixer = false; // survives a transiently missing Windows media session
     ULONGLONG fast_scan_until = 0;
+    ULONGLONG window_hook_at = 0;   // next look for the game window (exit volume restore)
+    ULONGLONG idle_since = 0;       // since when Custom isn't playing the app (game paused / exit menu)
     const AppleWindowHost apple_host{
         [&](float v, bool unmute) { set_mixer_volume(mixer, apple_mixer_names(), v, unmute); },
         [&]() { mixer.release_later(); },
@@ -848,6 +953,26 @@ void run()
         Sleep(GetTickCount64() < fast_scan_until ? 15 : 50);
         apple_music_tick();
         mixer.restore_due(GetTickCount64());
+        if (GetTickCount64() >= window_hook_at) {
+            window_hook_at = GetTickCount64() + 250;
+            guard_hook_window();
+        }
+        // Custom stopped playing the app (game paused, exit menu, radio off): a menu pause keeps the
+        // app quiet in the mixer on purpose, so resuming is seamless. But the game can then be closed
+        // from that menu without any cleanup, and the app would stay silent. So once the app has been
+        // idle for 1.5 s, give it its own volume back; playing again turns it quiet again first.
+        {
+            const auto idle_req = g_playback.load();
+            const bool idle = !idle_req.playing && !mixer.sessions.empty();
+            if (!idle) idle_since = 0;
+            else if (!idle_since) idle_since = GetTickCount64();
+            else if (GetTickCount64() - idle_since >= 1500) {
+                mixer.restore_all();
+                idle_since = 0;
+                applied_vol = -1.f;
+                L("media: Custom isn't playing the app for 1.5 s; its Windows mixer volume is back to normal");
+            }
+        }
         const auto activation = g_selection.current();
         const auto request = g_playback.load();
         const int target = SpotifySelection::target(activation);
@@ -1162,7 +1287,23 @@ void run()
                 const int status = (int)pb.PlaybackStatus();
                 const bool song_changed = title + L"\n" + artist != last_key;
                 std::shared_ptr<const std::vector<uint8_t>> art;
-                if (song_changed) art = read_thumbnail(props);
+                if (song_changed) {
+                    art = read_thumbnail(props);
+                    art_have = art && !art->empty();
+                    art_tries = 0;
+                    art_retry_at = GetTickCount64() + 600;
+                } else if (!art_have && target == 5 && art_tries < 4 && playing && GetTickCount64() >= art_retry_at) {
+                    // Same song, still no picture: look again at about 0.6, 1.4, 2.4 and 3.6 s.
+                    static constexpr ULONGLONG kArtRetryMs[] = {800, 1000, 1200};
+                    ++art_tries;
+                    art_retry_at = GetTickCount64() + kArtRetryMs[art_tries < 3 ? art_tries - 1 : 2];
+                    auto late = read_thumbnail(props);
+                    if (late && !late->empty()) {
+                        art_have = true;
+                        std::lock_guard<std::mutex> lk(g_mu);
+                        if (g_state.song_id == song_id) g_state.art = std::move(late);
+                    }
+                }
                 if (song_changed || status != last_status) {
                     if (song_changed) ++song_id;
                     last_key = title + L"\n" + artist;
@@ -1473,7 +1614,7 @@ void spotify_start(LogFn log, const SpotifyConfig& cfg)
     });
 }
 
-void spotify_window_closed() { g_quit=true; }
+void spotify_window_closed() { g_quit=true; guard_crash_restore(); }
 
 
 namespace {
@@ -1749,44 +1890,6 @@ extern "C" __declspec(dllexport) void CALLBACK SpotifyHelperW(HWND, HINSTANCE, L
     worker.join();
     unmap_shared();
     CloseHandle(game);
-}
-
-// Entry point of the mixer guard: rundll32 "<plugin>.asi",MixerGuard <game pid>. Waits for the game to
-// end, however it ends, then turns the apps it left almost silent back up (see guard_start).
-extern "C" __declspec(dllexport) void CALLBACK MixerGuardW(HWND, HINSTANCE, LPWSTR args, int)
-{
-    using namespace fm;
-    const DWORD pid = wcstoul(args, nullptr, 10);
-    HANDLE game = OpenProcess(SYNCHRONIZE, FALSE, pid);
-    if (!game) return;
-    if (!guard_map(pid, false)) { CloseHandle(game); return; }   // keeps the list alive after the game ends
-    WaitForSingleObject(game, INFINITE);
-    CloseHandle(game);
-    Sleep(1500);   // a normal exit has restored the mixer itself by now
-    const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    auto apps = guard_list();
-    // An app that isn't running has no sound session to turn up: wait for it to be opened (up to 12 h).
-    for (ULONGLONG until = GetTickCount64() + 12ull * 3600 * 1000; !apps.empty() && GetTickCount64() < until; Sleep(2000)) {
-        // The game runs again: leave the mixer to it (an app it records must stay quiet) and try later.
-        if (HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, kGameRunning)) { CloseHandle(m); continue; }
-        const auto seen = guard_heal(apps);
-        std::vector<std::pair<std::wstring, float>> left;
-        for (size_t i = 0; i < apps.size(); ++i) if (!seen[i]) left.push_back(apps[i]);
-        if (left.size() != apps.size()) {
-            std::lock_guard<std::mutex> lk(g_guard_mu);
-            if (g_guard) {
-                memset(g_guard, 0, sizeof(GuardShared));
-                for (size_t i = 0; i < left.size() && i < 32; ++i) {
-                    wcsncpy_s(g_guard->apps[i].exe, left[i].first.c_str(), _TRUNCATE);
-                    g_guard->apps[i].original = left[i].second;
-                }
-                InterlockedExchange(&g_guard->count, (LONG)std::min<size_t>(left.size(), 32));
-                guard_write_file_locked();
-            }
-        }
-        apps.swap(left);
-    }
-    if (SUCCEEDED(co)) CoUninitialize();
 }
 
 namespace fm {

@@ -62,6 +62,7 @@ constexpr Placement settings_order[]={
     {"music_boost",advanced_tab,"Audio","Music boost"},
     {"level_mode",advanced_tab,"Audio","Loudness mode"},
     {"level_target",advanced_tab,"Audio","Target loudness"},
+    {"live_lufs_target",advanced_tab,"Audio","Live LUFS target"},
     {"now_playing_seconds",advanced_tab,"Playback","Now Playing time (ms)"},
     {"youtube_cache_mb",advanced_tab,"YouTube","Cache size (MiB)"},
     {"youtube_preload",advanced_tab,"YouTube","Preload"},
@@ -95,7 +96,7 @@ constexpr Placement settings_order[]={
 // Negative minima split the fill at zero and displace the handle. Keep
 // physical units in the label/editor and send only a percentage to the game.
 bool audio_meter(const Field& f){
-    return f.key=="music_boost" || f.key=="level_target" || f.key=="spotify_boost" || f.key=="apple_music_boost";
+    return f.key=="music_boost" || f.key=="level_target" || f.key=="spotify_boost" || f.key=="apple_music_boost" || f.key=="live_lufs_target";
 }
 constexpr int full_scale=100;
 // Wheel hold times move in tenths of a second; Now Playing time in milliseconds.

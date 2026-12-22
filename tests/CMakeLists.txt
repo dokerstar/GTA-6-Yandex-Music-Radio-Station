@@ -54,7 +54,7 @@ endif()
 enable_testing()
 set(GTA6CR_VISE_INCLUDE "" CACHE PATH "VISE SDK include folder for native Spotify tests")
 set(radio_checks parked_volume vehicle_music spotify_capture_watch spotify_dialogue
-    spotify_parked_feed spotify_parked_output spotify_parking_bounds spotify_playback spotify_route)
+    spotify_parked_feed spotify_parked_output spotify_parking_bounds spotify_playback spotify_route ym_dsp)
 if(GTA6CR_VISE_INCLUDE)
     list(APPEND radio_checks spotify_focus spotify_preview)
 endif()

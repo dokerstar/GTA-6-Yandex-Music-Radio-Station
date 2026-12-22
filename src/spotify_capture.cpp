@@ -7,6 +7,7 @@
 #include "spotify.hpp"
 
 #include "game_audio.hpp"
+#include "ym_audio_dsp.hpp"
 #include "linux_bridge.hpp"
 
 #include <windows.h>
@@ -319,6 +320,7 @@ void run()
     ULONGLONG next_signal_log = 0;
     SpotifyCaptureScale scale;
     SpotifyResumeLevel spotify_level;
+    ym::LiveAudioDsp ym_dsp;
     ULONGLONG retry_at = 0, vol_at = 0;
     float vol = -1.f;
     bool told_fail[5]{}, told_ok[5]{}, told_lost = false, told_loud = false;
@@ -490,6 +492,9 @@ void run()
                 const float divisor = target == 1 ? scale.divisor(vol, peak, frames) : vol;
                 const double ms = sum / (double)pcm.size() / ((double)divisor * divisor);
                 signal = std::isfinite(ms) && ms > 1e-10;
+                LARGE_INTEGER qpc_dsp{}; QueryPerformanceCounter(&qpc_dsp);
+                const float boost_dsp = target == 2 ? g_apple_boost.load() : g_boost.load();
+                if (!ym_dsp.process_capture(f, frames, cap_rate.rate, divisor, boost_dsp, 1.f, (double)qpc_dsp.QuadPart / (double)qpf.QuadPart, pcm.data())) {
                 if (target == 1) {
                     spotify_level.observe(ms, frames, divisor != 1.f, kTargetRms);
                     agc = spotify_level.gain;
@@ -511,6 +516,7 @@ void run()
                     const float a = std::fabs(x);
                     if (a > 0.8f) x = std::copysign(0.8f + 0.2f * std::tanh((a - 0.8f) / 0.2f), x);
                     pcm[i] = (int16_t)std::lround(x * fade * 32767.f);
+                }
                 }
             }
             if (FAILED(cap->ReleaseBuffer(frames))) { failed(); close(); break; }
