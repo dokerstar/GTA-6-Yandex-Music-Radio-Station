@@ -16,11 +16,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Checkout VISE SDK (v0.9.1)
+      - name: Checkout VISE SDK (v0.9.5)
         uses: actions/checkout@v4
         with:
           repository: letilav0/VISE
-          ref: 9fea479fcf67e9f4b1d04b67640e50acb59873b8
+          ref: 5f08670876891d680828b344b8e0f765ee5199f9
           persist-credentials: false
           path: vise-sdk-src
 
@@ -31,23 +31,28 @@ jobs:
           rustc --version
           cargo --version
 
+      - name: Native Settings widget tests
+        shell: pwsh
+        run: |
+          cargo test --locked --release --target-dir build/rust-tests --manifest-path third_party/radio-native/Cargo.toml
+
       - name: Build and install VISE SDK
         shell: pwsh
         run: |
           cmake -S vise-sdk-src -B build/sdk -A x64
           cmake --install build/sdk --prefix "${{ github.workspace }}/sdk-install"
 
-      - name: Build plugin and ABI/compat tests (Release x64)
+      - name: Build plugin and mod tests (Release x64)
         shell: pwsh
         run: |
-          cmake -S . -B build/mod -A x64 -DCMAKE_PREFIX_PATH="${{ github.workspace }}/sdk-install" -DVISE_ROOT="${{ github.workspace }}/vise-sdk-src"
-          cmake --build build/mod --config Release --target gta6-custom-radio gta6cr_vise_abi gta6cr_vise_compat --parallel
+          cmake -S . -B build/mod -A x64 -DCMAKE_PREFIX_PATH="${{ github.workspace }}/sdk-install" -DVISE_ROOT="${{ github.workspace }}/vise-sdk-src" -DGTA6CR_DEV_BUILD=OFF
+          cmake --build build/mod --config Release --target gta6-custom-radio gta6cr_vise_abi gta6cr_vise_compat gta6cr_playback_tests gta6cr_menu_integration --parallel
 
-      - name: Build menu tests (Release x64)
+      - name: Build unit tests (Release x64)
         shell: pwsh
         run: |
-          cmake -S tests -B build/tests -A x64
-          cmake --build build/tests --config Release --target gta6cr_menu_tests --parallel
+          cmake -S tests -B build/tests -A x64 -DGTA6CR_VISE_INCLUDE="${{ github.workspace }}/sdk-install/include"
+          cmake --build build/tests --config Release --parallel
 
       - name: Run tests
         shell: pwsh
@@ -55,12 +60,20 @@ jobs:
           .\build\mod\Release\gta6cr_vise_abi.exe .\build\mod\modules\Release\gta6-custom-radio.asi
           .\build\mod\Release\gta6cr_vise_compat.exe .\package\plugins\gta6-custom-radio
           .\build\tests\Release\gta6cr_menu_tests.exe .\package\plugins\gta6-custom-radio\radio.ini
+          .\build\tests\Release\gta6cr_station_controls.exe
+          $tmp = Join-Path $env:RUNNER_TEMP ("playback-" + [guid]::NewGuid().ToString("N").Substring(0,8))
+          .\build\mod\Release\gta6cr_playback_tests.exe $tmp
+          $tmp2 = Join-Path $env:RUNNER_TEMP ("menu-int-" + [guid]::NewGuid().ToString("N").Substring(0,8))
+          New-Item -ItemType Directory -Force -Path $tmp2 | Out-Null
+          .\build\mod\Release\gta6cr_menu_integration.exe $tmp2
+          .\build\mod\Release\gta6cr_menu_integration.exe --check-stations
+          .\build\mod\Release\gta6cr_menu_integration.exe --check-focus
 
       - name: Package release archive
         id: pkg
         shell: pwsh
         run: |
-          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v1.9.3-yandex" }
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v2.0.1-yandex" }
           $stage = Join-Path $env:RUNNER_TEMP "release-stage"
           $outDir = "dist"
           Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue

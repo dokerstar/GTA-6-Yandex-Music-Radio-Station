@@ -15,13 +15,16 @@ public:
     uint32_t select(int next) {
         const auto previous = active_.load();
         if (target(previous) == next) return previous;
-        const auto policy = next == 1 ? pending_.load() : next == 2 ? apple_.load() : next == 3 ? tidal_.load() : next == 4 ? yandex_.load() : 0u;
+        // Target 4 (any media app, #113) has no launch policy: the mod can't know which app to open.
+        const auto policy = next == 1 ? pending_.load() : next == 2 ? apple_.load() : next == 3 ? tidal_.load() : next == 5 ? yandex_.load() : 0u;
         const auto word = ((previous & ~63u) + 64u) | (policy << 3) | static_cast<unsigned>(next);
         active_ = word;
         return word;
     }
     uint32_t current() const { return active_.load(); }
     void receive(uint32_t word) { active_ = word; } // helper-side mirror
+    // Bits 0-2: the target (1 Spotify, 2 Apple Music, 3 TIDAL, 4 any media app, 5 Yandex Music); 3-4: the player; 5: launch.
+    // The Linux bridge only tells Spotify (target 1) apart, by its two low bits.
     static int target(uint32_t word) { return word & 7u; }
     static bool launch(uint32_t word) { return (word & 32u) != 0; }
     static bool should_launch(uint32_t word,bool audible,bool launched) {
