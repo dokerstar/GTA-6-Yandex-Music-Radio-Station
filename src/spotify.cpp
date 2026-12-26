@@ -133,7 +133,7 @@ HANDLE g_guard_map = nullptr;
 GuardShared* g_guard = nullptr;
 std::mutex g_guard_mu;
 
-std::wstring guard_name(DWORD pid) { return L"Local\\GTA6CustomRadio_MixerGuard_" + std::to_wstring(pid); }
+std::wstring guard_name(DWORD pid) { return L"Local\\GTA6CustomRadio_MixerState_" + std::to_wstring(pid); }
 // Exists while a game with the plugin runs: a guard never turns apps up under a running game.
 const wchar_t* const kGameRunning = L"Local\\GTA6CustomRadio_GameRunning";
 
@@ -1197,6 +1197,10 @@ void run()
                 // No delayed Play after a different request arrived while Windows enumerated sessions.
                 if (starting && (g_playback.load().packed() != request.packed() ||
                                  activation != g_selection.current() || g_quit)) continue;
+                if (native && starting && last_play != -1 && ready == SpotifyMixerCheck::ready && !check.found) {
+                    fast_scan_until = GetTickCount64() + 2000;   // turned down as soon as its new stream appears
+                    L("media: Spotify closed its sound while paused; it's asked to play and turned down when its sound opens");
+                }
                 if (ready == SpotifyMixerCheck::stop) {
                     last_play = want; // retry only after another deliberate pause/play or source change
                     L("media: Spotify resume skipped: no verified quiet mixer session after 2 s");
@@ -1399,71 +1403,9 @@ bool map_shared(DWORD pid, bool create)
 
 bool start_helper()
 {
-    if (!map_shared(GetCurrentProcessId(), true)) return false;
-    HMODULE self = nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                       reinterpret_cast<LPCWSTR>(&start_helper), &self);
-    wchar_t path[MAX_PATH * 2] = {}, sys[MAX_PATH] = {};
-    GetModuleFileNameW(self, path, MAX_PATH * 2);
-    GetSystemDirectoryW(sys, MAX_PATH);
-    std::wstring cmd = L"\"" + std::wstring(sys) + L"\\rundll32.exe\" \"" + path + L"\",SpotifyHelper " +
-                       std::to_wstring(GetCurrentProcessId());
-    STARTUPINFOW si{sizeof si};
-    PROCESS_INFORMATION pi{};
-    // Out of the runner's job if it allows that: a runner that ends everything the game started when it closes
-    // would end the helper before it turns the player back up (#126). If it doesn't allow it, as before.
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB,
-                        nullptr, nullptr, &si, &pi) &&
-        !CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        L("spotify: could not start the helper (%lu)", GetLastError());
-        unmap_shared();
-        return false;
-    }
-    CloseHandle(pi.hThread);
-    L("media: controlling Spotify / Apple Music through a helper process");
-    LONG log_r = 0;
-    // The controller thread owns the mapping and the process, including teardown. No engine
-    // or game thread can dereference a partially initialized or already unmapped bridge.
-    while (!g_quit && WaitForSingleObject(pi.hProcess, 30) == WAIT_TIMEOUT) {
-        InterlockedExchange64(&g_shm->playback, g_playback.load().packed());
-        InterlockedExchange(&g_shm->activation, static_cast<LONG>(g_selection.current()));
-        if (int ms = g_seek_ms.exchange(0)) InterlockedExchangeAdd(&g_shm->seek_ms, ms);
-        {
-            std::lock_guard<std::mutex> lk(g_mu);
-            while (!g_cmds.empty() && g_shm->cmd_w-g_shm->cmd_r<16) {
-                g_shm->cmds[g_shm->cmd_w%16] = g_cmds.front();
-                g_cmds.pop_front();
-                InterlockedIncrement(&g_shm->cmd_w);
-            }
-            const LONG a = InterlockedCompareExchange(&g_shm->state_seq,0,0);
-            if (!(a & 1)) {
-                SpotifyState st;
-                st.found = g_shm->found != 0;
-                st.playing = g_shm->playing != 0;
-                st.desktop_app = g_shm->desktop_app != 0;
-                st.target = g_shm->target;
-                st.exe.assign(g_shm->exe, wcsnlen(g_shm->exe, 63));
-                st.song_id = g_shm->song_id;
-                st.repeat = g_shm->repeat != 0;
-                st.pos_s = g_shm->pos_s;
-                st.len_s = g_shm->len_s;
-                st.title.assign(g_shm->title, strnlen(g_shm->title,255));
-                st.artist.assign(g_shm->artist, strnlen(g_shm->artist,255));
-                if (InterlockedCompareExchange(&g_shm->state_seq,0,0)==a) g_state=std::move(st);
-            }
-        }
-        while (log_r < g_shm->log_w) {
-            char line[201];
-            memcpy(line, g_shm->log[log_r++ % 16], 200);
-            line[200] = 0;
-            L("%s", line);
-        }
-    }
-    InterlockedExchange(&g_shm->shutdown, 1); // helper pauses, restores the mixer, then exits
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    CloseHandle(pi.hProcess);
-    unmap_shared();
-    return true;
+    // No separate helper process: a separate process loading an unsigned .asi is flagged by Windows Defender.
+    // Media control stays in the game process; if the runner blocks it, the caller logs that it isn't available.
+    return false;
 }
 
 void helper_log(const char* fmt, ...)
@@ -1644,7 +1586,7 @@ bool winhttp_yandex_req(const wchar_t* method, const std::wstring& path, const s
 {
     status_out = 0;
     body_out.clear();
-    HINTERNET ses = WinHttpOpen(L"GTA6-Yandex-Music-Radio/2.0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    HINTERNET ses = WinHttpOpen(L"GTA6-Yandex-Music-Radio/2.0.4", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!ses) return false;
     WinHttpSetTimeouts(ses, 4000, 4000, 5000, 5000);
@@ -1839,59 +1781,7 @@ SpotifyState spotify_state()
 
 // Entry point of the helper process: rundll32 "<plugin>.asi",SpotifyHelper <game pid>.
 // It runs the same controller and mirrors everything through the shared memory; it ends with the game.
-extern "C" __declspec(dllexport) void CALLBACK SpotifyHelperW(HWND, HINSTANCE, LPWSTR args, int)
+// Kept only as an inert export: no helper process is started any more.
+extern "C" __declspec(dllexport) void CALLBACK SpotifyHelperW(HWND, HINSTANCE, LPWSTR, int)
 {
-    using namespace fm;
-    const DWORD pid = wcstoul(args, nullptr, 10);
-    HANDLE game = OpenProcess(SYNCHRONIZE, FALSE, pid);
-    if (!game) return;
-    if (!map_shared(pid, false)) { CloseHandle(game); return; }
-    g_in_helper = true;
-    g_game_pid = pid;
-    g_log = &helper_log;
-    g_quit = false;
-    std::thread worker(run);
-    LONG cmd_r = 0;
-    while (!InterlockedCompareExchange(&g_shm->shutdown,0,0) && WaitForSingleObject(game, 30) == WAIT_TIMEOUT) {
-        g_shm->helper_ms = GetTickCount64();
-        g_selection.receive(static_cast<uint32_t>(InterlockedCompareExchange(&g_shm->activation,0,0)));
-        g_playback.store(SpotifyPlayback::unpack(InterlockedCompareExchange64(&g_shm->playback,0,0)));
-        if (const LONG ms = InterlockedExchange(&g_shm->seek_ms, 0)) g_seek_ms += ms;
-        while (cmd_r < g_shm->cmd_w) {
-            const LONG c = g_shm->cmds[cmd_r % 16];
-            ++cmd_r;
-            queue(c);
-        }
-        InterlockedExchange(&g_shm->cmd_r,cmd_r);
-        SpotifyState st;
-        {
-            std::lock_guard<std::mutex> lk(g_mu);
-            st = g_state;
-        }
-        InterlockedIncrement(&g_shm->state_seq);
-        g_shm->found = st.found;
-        g_shm->desktop_app = st.desktop_app;
-        g_shm->playing = st.playing;
-        g_shm->song_id = st.song_id;
-        g_shm->repeat = st.repeat;
-        g_shm->target = st.target;
-        wcsncpy(g_shm->exe, st.exe.c_str(), 63);
-        g_shm->exe[63] = 0;
-        g_shm->pos_s = st.pos_s;
-        g_shm->len_s = st.len_s;
-        strncpy(g_shm->title, st.title.c_str(), 255);
-        g_shm->title[255] = 0;
-        strncpy(g_shm->artist, st.artist.c_str(), 255);
-        g_shm->artist[255] = 0;
-        InterlockedIncrement(&g_shm->state_seq);
-    }
-    // run() pauses the player and restores the mixer before returning.
-    g_quit = true;
-    worker.join();
-    unmap_shared();
-    CloseHandle(game);
 }
-
-namespace fm {
-
-} // namespace fm

@@ -16,11 +16,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Checkout VISE SDK (v0.9.5)
+      - name: Checkout VISE SDK (v0.9.10)
         uses: actions/checkout@v4
         with:
           repository: letilav0/VISE
-          ref: 5f08670876891d680828b344b8e0f765ee5199f9
+          ref: 331c34c436040ece900668ce9da5e3d89cd6210f
           persist-credentials: false
           path: vise-sdk-src
 
@@ -73,7 +73,7 @@ jobs:
         id: pkg
         shell: pwsh
         run: |
-          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v2.0.1-yandex" }
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v2.0.4-yandex" }
           $stage = Join-Path $env:RUNNER_TEMP "release-stage"
           $outDir = "dist"
           Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
