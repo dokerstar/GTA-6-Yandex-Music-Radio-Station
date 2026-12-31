@@ -106,7 +106,8 @@ try {
         foreach ($f in 'gta6-custom-radio.asi','gta6-custom-radio\radio-menu-theme\heading.ttf',
                        'gta6-custom-radio\radio-menu-theme\prompts\xbox-a.png','gta6-custom-radio\fonts\GolosText-SemiBold.ttf',
                        'gta6-custom-radio\fonts\Barlow-SemiBold.ttf',
-                       'gta6-custom-radio\lang\zh-CN.ini') {
+                       'gta6-custom-radio\lang\zh-CN.ini',
+                       'gta6-custom-radio\lang\ru.ini') {
             if ((Get-FileHash -LiteralPath "$bin\plugins\$f").Hash -ne (Get-FileHash -LiteralPath "$package\plugins\$f").Hash) {
                 throw "Missing or outdated file after upgrade: $f"
             }

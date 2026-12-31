@@ -1,4 +1,5 @@
 #include "../src/i18n.hpp"
+#include "../src/overlay_lang.hpp"
 #include "../src/menu_native.hpp"
 #include "../src/menu_settings.hpp"
 
@@ -123,6 +124,35 @@ int main(int argc, char** argv)
         CHECK(menu::valid(*menu::field("language"), "en"));
         CHECK(menu::valid(*menu::field("language"), "zh-CN"));
         CHECK(!menu::valid(*menu::field("language"), "../bad"));
+        // Russian pack and the fork's overlay translations: already Russian text stays unchanged.
+        const bool previous_overlay_ru = fm::g_overlay_ru;
+        fm::overlay_language("ru");
+        CHECK(i18n::init("ru", lang_dir.wstring()));
+        CHECK(i18n::locale() == "ru");
+        CHECK(!i18n::is_cjk());
+        CHECK(i18n::field_label("language", "") == "Язык интерфейса");
+        CHECK(i18n::field_label("key_like", "") == "Клавиатура: лайк трека");
+        CHECK(i18n::tr("sidebar.radio_settings", "") == "Настройки своего радио");
+        const std::string ru_action = i18n::tr("action.next_song", "Next song");
+        CHECK(fm::tr_control(ru_action) == "СЛЕДУЮЩИЙ ТРЕК");
+        CHECK(fm::tr_control(i18n::trf("hud.hold_label", "{0} (hold {1}s)", {ru_action, "1.5"})) == "СЛЕДУЮЩИЙ ТРЕК (удерж. 1,5 с)");
+        CHECK(fm::tr_control("Next song") == "СЛЕДУЮЩИЙ ТРЕК");
+        CHECK(fm::tr_control("Play / pause (hold 2s)") == "ИГРА / ПАУЗА (удерж. 2 с)");
+        const std::string ru_volume = i18n::trf("note.volume_level", "{0} volume {1}%", {"Яндекс Музыка", "80"});
+        CHECK(ru_volume == "Громкость (Яндекс Музыка): 80%");
+        CHECK(fm::tr_note(ru_volume) == ru_volume);
+        CHECK(fm::tr_note("Яндекс Музыка volume 80%") == ru_volume);
+        CHECK(fm::tr_note("Custom Radio volume 80%") == "Громкость радио 80%");
+        const std::string ru_shuffle = i18n::tr("note.shuffle_on", "Shuffle on");
+        CHECK(ru_shuffle == "Случайный порядок включён");
+        CHECK(fm::tr_note(ru_shuffle) == ru_shuffle);
+        CHECK(fm::tr_note("Shuffle on") == ru_shuffle);
+        CHECK(i18n::init("en", lang_dir.wstring()));
+        fm::overlay_language("en");
+        CHECK(i18n::trf("note.volume_level", "{0} volume {1}%", {"Custom", "80"}) == "Custom volume 80%");
+        CHECK(fm::tr_note("Custom volume 80%") == "Custom volume 80%");
+        CHECK(fm::tr_control("Next song") == "Next song");
+        fm::g_overlay_ru = previous_overlay_ru;
     }
 
     // Missing pack gracefully falls back to English.
