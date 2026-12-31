@@ -16,11 +16,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Checkout VISE SDK (v0.9.10)
+      - name: Checkout VISE SDK (v1.2.0)
         uses: actions/checkout@v4
         with:
           repository: letilav0/VISE
-          ref: 331c34c436040ece900668ce9da5e3d89cd6210f
+          ref: bfa75e3b29f73e7f7b43ed05271ce52b6970d03d
           persist-credentials: false
           path: vise-sdk-src
 
@@ -73,7 +73,7 @@ jobs:
         id: pkg
         shell: pwsh
         run: |
-          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v2.0.4-yandex" }
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v2.1.0-yandex.2" }
           $stage = Join-Path $env:RUNNER_TEMP "release-stage"
           $outDir = "dist"
           Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
@@ -81,6 +81,7 @@ jobs:
           Copy-Item "build\mod\modules\Release\gta6-custom-radio.asi" $stage
           Copy-Item -Recurse "package\plugins\gta6-custom-radio" $stage
           Copy-Item "install.bat", "LICENSE" $stage
+          if (!(Test-Path (Join-Path $stage "gta6-custom-radio\lang\ru.ini"))) { throw "Missing Russian language pack in release archive" }
           $zipName = "GTA-6-Yandex-Music-Radio-Station-$tag.zip"
           $zipPath = Join-Path $outDir $zipName
           Remove-Item -Force $zipPath -ErrorAction SilentlyContinue
