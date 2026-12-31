@@ -104,7 +104,9 @@ try {
             if ((Get-Content -LiteralPath "$userDir\$f" -Raw) -cne "keep $f") { throw "Upgrade replaced $f" }
         }
         foreach ($f in 'gta6-custom-radio.asi','gta6-custom-radio\radio-menu-theme\heading.ttf',
-                       'gta6-custom-radio\radio-menu-theme\prompts\xbox-a.png','gta6-custom-radio\fonts\GolosText-SemiBold.ttf') {
+                       'gta6-custom-radio\radio-menu-theme\prompts\xbox-a.png','gta6-custom-radio\fonts\GolosText-SemiBold.ttf',
+                       'gta6-custom-radio\fonts\Barlow-SemiBold.ttf',
+                       'gta6-custom-radio\lang\zh-CN.ini') {
             if ((Get-FileHash -LiteralPath "$bin\plugins\$f").Hash -ne (Get-FileHash -LiteralPath "$package\plugins\$f").Hash) {
                 throw "Missing or outdated file after upgrade: $f"
             }
@@ -203,7 +205,8 @@ try {
         function Set-LarpMnk($dir) { throw 'Unexpected input configuration change' }
         function Get-LatestRelease { throw 'Unexpected release lookup' }
         # Keeping a tested loader should not produce a compatibility warning.
-        foreach ($pair in '0.4.0:1.1','0.5.0:1.5') {
+        # VISE 1.1.0 and 1.2.0 ship "abi": "1.1" in vise-bundle.json. Their SDKs report 1.10 and 1.11.
+        foreach ($pair in '0.4.0:1.1','0.5.0:1.5','1.1.0:1.1','1.1.0:1.10','1.2.0:1.1','1.2.0:1.11') {
             $version,$abi = $pair.Split(':')
             $state = [pscustomobject]@{ Complete=$true; Version=$version; Abi=[version]$abi }
             $warnings.Clear()
@@ -216,7 +219,12 @@ try {
         if ((Select-ViseMode $state -SkipVise) -ne 'keep' -or !($warnings -like '*0.5.1*may not work*')) {
             throw 'Untested VISE version should still warn'
         }
-        Write-Output 'PASS VISE installer warnings: 0.4.0, 0.5.0 and unknown patch'
+        $warnings.Clear()
+        $state = [pscustomobject]@{ Complete=$true; Version='1.1.0'; Abi=[version]'1.0' }
+        if ((Select-ViseMode $state -SkipVise) -ne 'keep' -or !($warnings -like '*ABI 1.0*')) {
+            throw 'Recognizing VISE 1.1.0 must not hide an incompatible ABI'
+        }
+        Write-Output 'PASS VISE installer warnings: 0.4.0, 0.5.0, 1.1.0, 1.2.0, unknown patch and incompatible ABI'
         $answers.Enqueue('x')
         $answers.Enqueue('0')
         if ((Invoke-Install $bin) -eq 0 -or (Test-Path "$bin\plugins\$DATA_NAME.asi")) { throw 'Cancel wrote files' }

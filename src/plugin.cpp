@@ -31,6 +31,7 @@
 #include "song_hook.hpp"
 #include "station_controls.hpp"
 #include "overlay.hpp"
+#include "i18n.hpp"
 #include "menu_settings.hpp"
 #include "menu_pause_row.hpp"
 #include <shellapi.h>
@@ -54,6 +55,8 @@
 #include "ym_bpm.hpp"
 #include "wheel_hold.hpp"
 #include "overlay_lang.hpp"
+#include "server_music.hpp"
+#include "auxvi_panel.hpp"
 
 #include <vise_game.hpp>
 #include "spotify_game_signals.hpp"
@@ -138,7 +141,7 @@ void flush_log_to_host()
 
 // ---- config ------------------------------------------------------------------------------
 
-constexpr const char* kModVersion = "2.0.4";   // also VERSION and lyrics.cpp's user agent
+constexpr const char* kModVersion = "2.1.0";   // also VERSION and lyrics.cpp's user agent
 
 struct Config {
     bool radio_off_mode = false;     // mode=radio_off
@@ -202,6 +205,7 @@ struct Config {
     float live_lufs_target = -14.0f;                  // target loudness in LUFS (-23..-6, default -14)
     bool live_bpm = true;                             // feed real-time BPM to GTA VI for in-car animations
     int wheel_cover = 1;    // the song's cover on the wheel (#145): 0 off, 1 stations without a logo, 2 every station
+    bool auxvi_panel = false;                         // the cover library: not in this build (auxvi_panel.hpp)
     bool wheel_volume = true;                         // Y/B on the open radio wheel = volume
     bool show_controls = true;                        // controls box in the bottom-left while the wheel is open
     int button_names = 0;                             // 0 = from the controller in use, 1 = PlayStation, 2 = Xbox
@@ -988,7 +992,8 @@ Config parse_config(const std::string& text)
         else if (k == "LYRICS") c.lyrics = atoi(v.c_str()) != 0;
         else if (k == "LYRICS_NOTE") c.lyrics_note = atoi(v.c_str()) != 0;
         else if (k == "LYRICS_TRACK") c.lyrics_track = atoi(v.c_str()) != 0;
-        else if (k == "LYRICS_TITLE_CHARS") c.lyrics_title_chars = std::clamp(atoi(v.c_str()), 0, 200);
+        // (A new chain here: one if-else chain this long is past what the compiler can nest.)
+        if (k == "LYRICS_TITLE_CHARS") c.lyrics_title_chars = std::clamp(atoi(v.c_str()), 0, 200);
         else if (k == "LYRICS_ARTIST_CHARS") c.lyrics_artist_chars = std::clamp(atoi(v.c_str()), 0, 200);
         else if (k == "LYRICS_X") c.lyrics_x = (float)atof(v.c_str());
         else if (k == "LYRICS_Y") c.lyrics_y = (float)atof(v.c_str());
@@ -1542,6 +1547,7 @@ WORD g_pad_prev = 0;
 WORD g_pad_now = 0;
 BYTE g_lt = 0, g_rt = 0;
 bool g_custom_live = false;            // in a vehicle, radio on, Custom tuned (last tick)
+std::atomic<bool> g_panel_check{false};   // the Cover library switch changed (menu): start / stop it on the next tick
 fm::StationControls g_ctl;             // which station the buttons control: Custom, or one of yours
 bool g_game_sound = false;             // Custom goes through the game's own sound engine
 // The Vault, a hidden station with a single 83-minute show: its track list is the one Custom's copied station starts
@@ -1628,6 +1634,16 @@ struct PadPromptFamily {
     }
 } g_pad_prompts;
 
+WORD g_pad_raw = 0;              // the buttons as pressed; g_pad_now is without those that are the library's
+int16_t g_pad_right[2] = {};     // the right stick (of the controller that pushes it furthest): right and up are more
+void pad_right(int x, int y)
+{
+    const auto push = [](int a, int b) { return std::max(std::abs(a), std::abs(b)); };
+    if (push(x, y) <= push(g_pad_right[0], g_pad_right[1])) return;
+    g_pad_right[0] = (int16_t)std::clamp(x, -32768, 32767);
+    g_pad_right[1] = (int16_t)std::clamp(y, -32768, 32767);
+}
+
 // ---- controllers through the runner's SDL3 (Larp 1.3+) -------------------------------------
 // Larp 1.3 reads controllers with SDL3, and inside the game XInput then reports none. The runner's
 // SDL3.dll is already loaded and has the pads open: their state is read with SDL's own getters (no hook,
@@ -1710,6 +1726,7 @@ struct SdlPads {
                 if (kMap[i] && button(pad,i)) buttons|=kMap[i];
             *lt = std::max<uint8_t>(*lt, (uint8_t)(std::max<int>(0, axis(pad, 4)) * 255 / 32767));
             *rt = std::max<uint8_t>(*rt, (uint8_t)(std::max<int>(0, axis(pad, 5)) * 255 / 32767));
+            pad_right(axis(pad, 2), -axis(pad, 3));   // SDL has down as more
         }
         if (any && !told) {
             told = true;
@@ -1720,14 +1737,27 @@ struct SdlPads {
 };
 SdlPads g_sdl_pads;
 
+void read_pad();
+
 void poll_pad()
 {
+    read_pad();
+    // After the reading: the library's hold applies again, so its buttons (A, B, the stick) are not the wheel's here.
+    // (Under PanelPadAsItIs it gave them back as they are, and B was the library's and the wheel's volume down at once.)
+    g_pad_now = fm::panel_pad(g_pad_raw);
+}
+
+void read_pad()
+{
+    const fm::PanelPadAsItIs as_it_is;   // the runner's SDL gives this thread the pad as it is
     g_pad_prev = g_pad_now;
     g_pad_now = 0;
+    g_pad_right[0] = g_pad_right[1] = 0;
     g_lt = g_rt = 0;
     uint16_t b=0, xb=0;
     uint8_t lt = 0, rt = 0;
     g_pad_sony = fm::ds_pad_state(&b, &lt, &rt);
+    if (int16_t x, y; fm::ds_pad_right_stick(&x, &y)) pad_right(x, y);
     g_pad_xinput = false;
     g_pad_stick = false;
     // Every connected XInput controller counts: a virtual one (vise-mnk, bundled with VISE) in the first
@@ -1739,6 +1769,7 @@ void poll_pad()
             xb |= st.Gamepad.wButtons;
             for (SHORT v : {st.Gamepad.sThumbLX, st.Gamepad.sThumbLY, st.Gamepad.sThumbRX, st.Gamepad.sThumbRY})
                 if (std::abs(int(v)) > 16000) g_pad_stick = true;
+            pad_right(st.Gamepad.sThumbRX, st.Gamepad.sThumbRY);
             g_lt = std::max(g_lt, st.Gamepad.bLeftTrigger);
             g_rt = std::max(g_rt, st.Gamepad.bRightTrigger);
         }
@@ -1755,7 +1786,8 @@ void poll_pad()
         g_lt=std::max(g_lt,slt);
         g_rt=std::max(g_rt,srt);
     }
-    g_pad_now=b|xb;
+    g_pad_raw=b|xb;
+    g_pad_now=g_pad_raw;   // (poll_pad takes the library's buttons out, once this reading is done)
     g_pad_prompts.update(b,xb,g_pad_sony,g_pad_xinput);
 }
 
@@ -2026,6 +2058,17 @@ struct ExtraStation {
     // (position = 1, 2, ...; 0 = after those, by number).
     bool on_wheel = true;
     int position = 0;
+    // Its sources for the cover library under the wheel (auxvi_panel.cpp): its engine's source number, AUXVI_LOCAL /
+    // _YOUTUBE / _PLEX / _SUBSONIC (apps and internet radio streams have no list of songs: left out), name, the
+    // folder it stands for (local) and the songs there.
+    struct LibSource {
+        int source = 0;
+        int kind = 0;
+        std::string name;
+        std::wstring dir;
+        std::shared_ptr<const std::vector<std::wstring>> files;
+    };
+    std::vector<LibSource> lib;
     // Groups: a folder in stations\ with a group.ini in it is one station on the wheel (its name, logo.png, number and
     // settings are the group folder's, in group.ini), and each of its subfolders is a station in it; the source button
     // switches between them. group: for a station in a group, its group folder (lower case) while the stations are
@@ -2222,6 +2265,17 @@ uint32_t station_joaat(const std::string& s)
     return h;
 }
 
+// The cover library's kind of a station's source (auxvi_panel.hpp), 0 for one it can't list (an app, a stream).
+int library_kind(const fm::Station& st)
+{
+    if (st.media || st.live_ffmpeg) return 0;
+    if (st.url.empty()) return AUXVI_LOCAL;
+    if (!st.youtube) return 0;
+    if (st.url.rfind("plex:", 0) == 0) return AUXVI_PLEX;
+    if (st.url.rfind("subsonic:", 0) == 0) return AUXVI_SUBSONIC;
+    return AUXVI_YOUTUBE;
+}
+
 // What a station plays, from its station.ini source = / link = (chunk C): its songs, a streaming app or a link.
 void classify_station(ExtraStation& s)
 {
@@ -2298,6 +2352,34 @@ std::wstring ini_of(const std::wstring& dir)
 {
     const std::wstring g = dir + L"\\group.ini";
     return GetFileAttributesW(g.c_str()) != INVALID_FILE_ATTRIBUTES ? g : dir + L"\\station.ini";
+}
+
+// A folder station without a logo.png: the cover art of its first song that has one (the picture in the song's tags,
+// or cover.jpg / folder.png beside it), saved once as logo-from-songs.jpg in its folder (#171). Delete that file, or
+// put a logo.png there, to change it. Empty when none of its first songs has a picture.
+std::wstring logo_from_songs(const std::wstring& dir, const std::vector<std::wstring>& files, const std::string& name)
+{
+    const std::wstring out = dir + L"\\logo-from-songs.jpg";
+    if (GetFileAttributesW(out.c_str()) != INVALID_FILE_ATTRIBUTES) return out;
+    if (files.empty()) return {};
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    std::string jpeg;
+    constexpr int kSide = 256;
+    for (size_t i = 0; i < files.size() && i < 8 && jpeg.empty(); ++i) {
+        std::vector<uint8_t> rgba;
+        if (fm::cover_square(files[i], kSide, false, rgba) && rgba.size() == size_t(kSide) * kSide * 4)
+            jpeg = fm::picture_square_jpeg(rgba, kSide, kSide, kSide);
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    if (jpeg.empty()) return {};
+    bool ok = false;
+    if (FILE* f = _wfopen(out.c_str(), L"wb")) {
+        ok = fwrite(jpeg.data(), 1, jpeg.size(), f) == jpeg.size();
+        ok = fclose(f) == 0 && ok;
+    }
+    if (!ok) { DeleteFileW(out.c_str()); return {}; }
+    logf("stations: \"%s\" has no logo.png; its logo is its first song's cover (logo-from-songs.jpg)", name.c_str());
+    return out;
 }
 
 // The stations of your own (switch on): one per folder in <dir>\stations, and one per source turned on for Custom
@@ -2547,7 +2629,7 @@ void find_extra_stations(const std::wstring& dir, const std::vector<AutoSource>&
     }
     for (auto& s : found) {
         s.hash = station_joaat("VIP_RADIO_CUSTOM" + std::to_string(s.id));
-        for (const wchar_t* f : {L"logo.png", L"logo.jpg", L"logo.jpeg", L"logo.bmp"}) {
+        for (const wchar_t* f : {L"logo.png", L"logo.jpg", L"logo.jpeg", L"logo.bmp", L"logo-from-songs.jpg"}) {
             const std::wstring p = s.dir + L"\\" + f;
             if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) { s.logo = p; break; }
         }
@@ -2562,6 +2644,7 @@ void find_extra_stations(const std::wstring& dir, const std::vector<AutoSource>&
         if (!s.members.empty()) {
             for (auto& m : s.members) if (!m.streaming) scan_music(m.dir, m.files);
         } else if (!s.streaming) scan_music(s.dir, s.files);
+        if (s.logo.empty() && s.members.empty() && !s.streaming) s.logo = logo_from_songs(s.dir, s.files, s.name);
     }
     g_extras = std::move(found);
 }
@@ -2660,10 +2743,26 @@ void toggle_repeat(const char* how)
         e.set_repeat(on);
     }
     logf("custom-radio: repeat %s (%d time(s), 0 = until stopped; %s)", on ? "on for this song" : "off", n, how);
-    note(!on ? "Repeat off"
-             : n == 0 ? "Repeating this song"
-             : n == 1 ? "This song plays once more"
-                      : "This song plays " + std::to_string(n) + " more times");
+    note(!on ? fm::i18n::tr("note.repeat_off", "Repeat off")
+             : n == 0 ? fm::i18n::tr("note.repeat_infinite", "Repeating this song")
+             : n == 1 ? fm::i18n::tr("note.repeat_once", "This song plays once more")
+                      : fm::i18n::trf("note.repeat_many", "This song plays {0} more times", {std::to_string(n)}));
+}
+
+std::string effective_station_name()
+{
+    if (g_cfg.station_name.empty() || g_cfg.station_name == "Custom")
+        return fm::i18n::default_station_name();
+    return g_cfg.station_name;
+}
+
+std::string localized_hold_label(const char* key, const char* fallback, float seconds)
+{
+    const std::string action = fm::i18n::tr(key, fallback);
+    if (!(seconds > 0)) return action;
+    char n[16];
+    std::snprintf(n, sizeof n, "%g", std::round(double(seconds) * 10) / 10);
+    return fm::i18n::trf("hud.hold_label", "{0} (hold {1}s)", {action, n});
 }
 
 // Prefer provider identity. Older state files have only a name and index; keep
@@ -2770,6 +2869,7 @@ void watch_folder(std::wstring dir, std::vector<std::wstring> known, fm::RadioEn
             known = ready;
             fm::level_add_files(added);   // measured in the background before they come up
             if (!known.empty() && eng == &g_engine) g_local_songs = true;
+            if (eng == &g_engine) fm::panel_set_files(ready);
             eng->set_files(std::move(ready));
         }
     }
@@ -2832,27 +2932,28 @@ std::vector<fm::ControlHint> controls_list(bool in_car_custom, bool speaker = fa
         return names;
     };
     if(custom){
-        bind("Play / pause",g_cfg.key_pause,pad_name(g_cfg.pad_pause));
+        bind(fm::i18n::tr("action.play_pause", "Play / pause"),g_cfg.key_pause,pad_name(g_cfg.pad_pause));
         if(g_cfg.pad_wheel_pause && g_cfg.pad_wheel_pause!=g_cfg.pad_pause)
-            bind(pause_shares_repeat()?std::string("Play / pause"):fm::hold_label("Play / pause",g_cfg.pause_hold_seconds),
+            bind(pause_shares_repeat()?fm::i18n::tr("action.play_pause", "Play / pause")
+                                      :localized_hold_label("action.play_pause", "Play / pause", g_cfg.pause_hold_seconds),
                  0,pad_name(g_cfg.pad_wheel_pause));
         if(g_cfg.pad_wheel_hold_repeat)
-            bind(fm::hold_label("Repeat song",g_cfg.repeat_hold_seconds),0,pad_name(g_cfg.pad_wheel_hold_repeat));
-        bind("Next song",g_cfg.key_next_track,either(g_cfg.pad_wheel_next_track,g_cfg.pad_next_track));
-        bind("Previous song",g_cfg.key_prev_track,either(g_cfg.pad_wheel_prev_track,g_cfg.pad_prev_track));
-        bind("Seek forward",g_cfg.key_scrub_fwd,xbox_names()?"RT":"R2");
-        bind("Seek back",g_cfg.key_scrub_back,xbox_names()?"LT":"L2");
+            bind(localized_hold_label("action.repeat_song", "Repeat song", g_cfg.repeat_hold_seconds),0,pad_name(g_cfg.pad_wheel_hold_repeat));
+        bind(fm::i18n::tr("action.next_song", "Next song"),g_cfg.key_next_track,either(g_cfg.pad_wheel_next_track,g_cfg.pad_next_track));
+        bind(fm::i18n::tr("action.prev_song", "Previous song"),g_cfg.key_prev_track,either(g_cfg.pad_wheel_prev_track,g_cfg.pad_prev_track));
+        bind(fm::i18n::tr("action.seek_fwd", "Seek forward"),g_cfg.key_scrub_fwd,xbox_names()?"RT":"R2");
+        bind(fm::i18n::tr("action.seek_back", "Seek back"),g_cfg.key_scrub_back,xbox_names()?"LT":"L2");
     }
     const bool wheel=g_cfg.wheel_volume;
-    bind("Volume up",custom?g_cfg.key_vol_up:0,either(wheel?g_cfg.pad_wheel_vol_up:0,custom?g_cfg.pad_vol_up:0));
-    bind("Volume down",custom?g_cfg.key_vol_down:0,either(wheel?g_cfg.pad_wheel_vol_down:0,custom?g_cfg.pad_vol_down:0));
+    bind(fm::i18n::tr("action.vol_up", "Volume up"),custom?g_cfg.key_vol_up:0,either(wheel?g_cfg.pad_wheel_vol_up:0,custom?g_cfg.pad_vol_up:0));
+    bind(fm::i18n::tr("action.vol_down", "Volume down"),custom?g_cfg.key_vol_down:0,either(wheel?g_cfg.pad_wheel_vol_down:0,custom?g_cfg.pad_vol_down:0));
     if(custom && sources>1){
-        bind("Next source",g_cfg.key_next,either(g_cfg.pad_wheel_source,g_cfg.pad_next));
-        bind("Previous source",g_cfg.key_prev,pad_name(g_cfg.pad_prev));
+        bind(fm::i18n::tr("action.next_source", "Next source"),g_cfg.key_next,either(g_cfg.pad_wheel_source,g_cfg.pad_next));
+        bind(fm::i18n::tr("action.prev_source", "Previous source"),g_cfg.key_prev,pad_name(g_cfg.pad_prev));
         if(g_cfg.pad_wheel_hold_next_source)
-            bind(fm::hold_label("Next source",g_cfg.source_hold_seconds),0,pad_name(g_cfg.pad_wheel_hold_next_source));
+            bind(localized_hold_label("action.next_source", "Next source", g_cfg.source_hold_seconds),0,pad_name(g_cfg.pad_wheel_hold_next_source));
         if(g_cfg.pad_wheel_hold_prev_source)
-            bind(fm::hold_label("Previous source",g_cfg.source_hold_seconds),0,pad_name(g_cfg.pad_wheel_hold_prev_source));
+            bind(localized_hold_label("action.prev_source", "Previous source", g_cfg.source_hold_seconds),0,pad_name(g_cfg.pad_wheel_hold_prev_source));
     }
     if(custom)bind("Toggle shuffle",g_cfg.key_shuffle,pad_name(g_cfg.pad_shuffle));
     if(custom && (g_cfg.key_repeat || g_cfg.pad_repeat))bind("Repeat song",g_cfg.key_repeat,pad_name(g_cfg.pad_repeat));
@@ -2913,7 +3014,7 @@ void replace_all(std::string& s, const std::string& from, const std::string& to)
 // Custom's wheel label from wheel_text: {station}, {title}, {artist}, {song}.
 std::string wheel_label(const fm::NowPlaying& np)
 {
-    const std::string name = g_cfg.station_name.empty() ? std::string("Custom") : g_cfg.station_name;
+    const std::string name = effective_station_name();
     if (np.text.empty() || g_cfg.wheel_text.empty()) return name;
     std::string out = g_cfg.wheel_text;
     replace_all(out, "{station}", name);
@@ -3005,7 +3106,7 @@ bool on_wheel_now(uint32_t h)
 }
 std::string station_label(uint32_t h)
 {
-    if (h == fm::kCustomHash) return g_cfg.station_name.empty() ? std::string("Custom") : g_cfg.station_name;
+    if (h == fm::kCustomHash) return effective_station_name();
     if (const ExtraStation* x = extra_by_hash(h)) return x->name;
     return "a station";
 }
@@ -3130,17 +3231,21 @@ std::vector<fm::menu::SourceRow> menu_sources()
         fm::menu::SourceRow r;
         r.id = id;
         r.label = narrow(g_engine.station_name(i));
-        std::string what = id == "local" ? "Your music folder." : id.starts_with("yt:") ? "A YouTube, YouTube Music or SoundCloud link."
-                         : id.starts_with("stream:") ? "An internet radio stream (streams.txt)."
-                         : (!plex_scope.empty() && id.starts_with(plex_scope)) ? "A Plex playlist."
-                         : (!subsonic_scope.empty() && id.starts_with(subsonic_scope)) ? "A Subsonic playlist." : "A music source.";
-        if (r.label.empty()) r.label = id == "local" ? "Local Music" : "Source " + std::to_string(i + 1);
+        if (r.label == "Local Music") r.label = fm::i18n::tr("sources.local_music", "Local Music");
+        std::string what = id == "local" ? fm::i18n::tr("sources.what_local", "Your music folder.")
+                         : id.starts_with("yt:") ? fm::i18n::tr("sources.what_yt", "A YouTube, YouTube Music or SoundCloud link.")
+                         : id.starts_with("stream:") ? fm::i18n::tr("sources.what_stream", "An internet radio stream (streams.txt).")
+                         : (!plex_scope.empty() && id.starts_with(plex_scope)) ? fm::i18n::tr("sources.what_plex", "A Plex playlist.")
+                         : (!subsonic_scope.empty() && id.starts_with(subsonic_scope)) ? fm::i18n::tr("sources.what_subsonic", "A Subsonic playlist.")
+                         : fm::i18n::tr("sources.what_other", "A music source.");
+        if (r.label.empty()) r.label = id == "local" ? fm::i18n::tr("sources.local_music", "Local Music")
+                                                     : fm::i18n::trf("sources.numbered", "Source {0}", {std::to_string(i + 1)});
         r.on = !g_sources_off.count(id);
-        r.help = what + "\n\nOff: it isn't one of Custom's sources" +
-                 std::string(g_started_separate ? ", and it doesn't get a station of its own (the next time the game starts)."
-                                                : ". With Multiple stations, it doesn't get a station of its own either.") +
-                 " Its music, link or playlist is kept.";
-        if (g_moved_sources.count(i)) r.help += "\n\nNow a station of its own: a change here applies the next time the game starts.";
+        r.help = what + "\n\n" +
+                 (g_started_separate
+                      ? fm::i18n::tr("sources.off_help_separate", "Off: it isn't one of Custom's sources, and it doesn't get a station of its own (the next time the game starts). Its music, link or playlist is kept.")
+                      : fm::i18n::tr("sources.off_help_single", "Off: it isn't one of Custom's sources. With Multiple stations, it doesn't get a station of its own either. Its music, link or playlist is kept."));
+        if (g_moved_sources.count(i)) r.help += "\n\n" + fm::i18n::tr("sources.moved_help", "Now a station of its own: a change here applies the next time the game starts.");
         out.push_back(std::move(r));
     }
     return out;
@@ -3149,7 +3254,7 @@ std::string menu_source_set(const std::string& id, bool on)
 {
     if (id.empty() || app_source(id)) return {};
     if (on ? !g_sources_off.erase(id) : !g_sources_off.insert(id).second) return {};   // no change
-    if (!save_sources_off()) return "Could not save the change.";
+    if (!save_sources_off()) return fm::i18n::tr("msg.could_not_save", "Could not save the change.");
     bool moved = false, live = false;
     for (int i = 0; i < (int)g_engine.station_count() && i < (int)source_ids.size(); ++i) {
         if (source_ids[i] != id) continue;
@@ -3158,9 +3263,11 @@ std::string menu_source_set(const std::string& id, bool on)
         live = true;
     }
     logf("custom-radio: source %s switched %s (Your sources)", id.c_str(), on ? "on" : "off");
-    if (moved) return on ? "On. Its station comes back the next time the game starts." : "Off. Its station goes the next time the game starts.";
-    if (!live) return on ? "On." : "Off.";
-    return on ? "On: one of Custom's sources again." : "Off: not one of Custom's sources now.";
+    if (moved) return on ? fm::i18n::tr("sources.on_next_start", "On. Its station comes back the next time the game starts.")
+                         : fm::i18n::tr("sources.off_next_start", "Off. Its station goes the next time the game starts.");
+    if (!live) return on ? fm::i18n::tr("common.on_dot", "On.") : fm::i18n::tr("common.off_dot", "Off.");
+    return on ? fm::i18n::tr("sources.on_live", "On: one of Custom's sources again.")
+              : fm::i18n::tr("sources.off_live", "Off: not one of Custom's sources now.");
 }
 struct YtAdded {
     std::string url, name;
@@ -3246,7 +3353,7 @@ void take_added_youtube()
         g_yt_tickets.erase(request);
         if (a.tracks.empty()) {
             g_yt_failed.insert(a.url);
-            note("That YouTube link didn't work (private, removed, or not a video / playlist)");
+            note(fm::i18n::tr("note.youtube_failed", "That YouTube link didn't work (private, removed, or not a video / playlist)"));
             continue;
         }
         g_yt_failed.erase(a.url);
@@ -3260,14 +3367,15 @@ void take_added_youtube()
         s.youtube = true;
         const int i = can_add_nonlocal_source() ? g_engine.add_station(s) : -1;
         if (i < 0) {
-            note("Saved in youtube.txt. Restart after removing unused sources to free a slot.");
+            note(fm::i18n::tr("note.youtube_saved_full", "Saved in youtube.txt. Restart after removing unused sources to free a slot."));
             continue;
         }
         const size_t n = a.tracks.size();
         source_ids[i]=youtube_id(a.url);
         g_yt_station[a.url] = i;
         g_engine.set_tracks(i, std::move(a.tracks));
-        note("Added to Custom: " + narrow(s.name) + " (" + std::to_string(n) + (n == 1 ? " song)" : " songs)"));
+        note(n == 1 ? fm::i18n::trf("note.added_one", "Added to Custom: {0} ({1} song)", {narrow(s.name), std::to_string(n)})
+                    : fm::i18n::trf("note.added_many", "Added to Custom: {0} ({1} songs)", {narrow(s.name), std::to_string(n)}));
     }
 }
 
@@ -3293,7 +3401,7 @@ bool reload_youtube_txt()
                 g_has_local = g_engine.add_station({L"Local Music", ""}) >= 0;
             const std::string name = narrow(g_engine.station_name(it->second));
             g_engine.set_station_off(it->second, true);
-            note("Removed from Custom: " + name);
+            note(fm::i18n::trf("note.removed_source", "Removed from Custom: {0}", {name}));
             logf("youtube: '%s' was taken out of youtube.txt, so it's off Custom", name.c_str());
         }
     }
@@ -3304,15 +3412,15 @@ bool reload_youtube_txt()
         if (const auto it = g_yt_station.find(key); it != g_yt_station.end()) {
             g_engine.set_station_off(it->second, false);
             const std::string name = narrow(g_engine.station_name(it->second));
-            note("Back on Custom: " + name);
+            note(fm::i18n::trf("note.restored_source", "Back on Custom: {0}", {name}));
             logf("youtube: '%s' is back in youtube.txt, so it's on Custom again", name.c_str());
             continue;
         }
         if (!can_add_nonlocal_source()) {
-            note("Saved in youtube.txt. Restart after removing unused sources to free a slot.");
+            note(fm::i18n::tr("note.youtube_saved_full", "Saved in youtube.txt. Restart after removing unused sources to free a slot."));
             continue;
         }
-        note("Reading the new link in youtube.txt...");
+        note(fm::i18n::tr("note.youtube_reading", "Reading the new link in youtube.txt..."));
         queue_youtube_read(s);
     }
     if (g_engine.station_index() != previously_playing) {
@@ -3664,7 +3772,7 @@ static std::string menu_group_new(const std::string& typed)
         return "Could not make the group's group.ini.";
     }
     logf("stations: new group \"%s\" made from the menu (folder stations\\%s)", name.c_str(), name.c_str());
-    return "Made the group " + name + ". Now set Group on its stations' pages and restart the game.";
+    return fm::i18n::trf("groups.made_notice", "Made the group {0}. Now set Group on its stations' pages and restart the game.", {name});
 }
 // Where a station's folder goes at the next start: into the group folder `to`, or out of its group ("").
 static std::string station_group_set(const StationRef& r, const std::string& to)
@@ -3808,8 +3916,8 @@ static std::string station_set(const StationRef& r, const std::string& key, cons
         if (const std::string problem = station_name_problem(name); !problem.empty()) return problem;
         // Not taken: by Custom, another station (on the wheel or not), or another folder in stations\.
         const std::wstring own = folder_name(s.dir);
-        if (same_name(name, g_cfg.station_name.empty() ? "Custom" : g_cfg.station_name))
-            return "Custom is already called " + name + ". Choose another name.";
+        if (same_name(name, effective_station_name()) || same_name(name, g_cfg.station_name.empty() ? "Custom" : g_cfg.station_name))
+            return fm::i18n::trf("stations.name_taken_custom", "Custom is already called {0}. Choose another name.", {name});
         for (size_t k = 0; k < g_extras.size(); ++k)
             if ((int)k != i && same_name(name, g_extras[k].name)) return "Another station is already called " + g_extras[k].name + ". Choose another name.";
         for (const auto& lo : g_left_out)
@@ -4079,6 +4187,309 @@ bool ad_break_tick(const vise::game::NativeInvoker& inv, double dt)
     }
 }
 
+// ---- the cover library under the wheel (auxvi_panel.cpp) ----
+// A source's number in the library: its engine (0 = Custom's, 1.. = your stations') and its place there.
+constexpr int kLibraryEngine = 128;
+int library_number(int engine, int source) { return engine * kLibraryEngine + source; }
+
+// The sources it shows: Custom's (while Custom is on the wheel) and, with Multiple stations, each of your stations on
+// the wheel (a station in a group: each of the group's). Not the streaming apps and internet radio streams, which
+// have no list of songs.
+std::vector<fm::PanelSource> library_sources()
+{
+    std::vector<fm::PanelSource> out;
+    const bool custom_off_wheel = g_cfg.wheel_mode && !g_extras.empty() && !g_cfg.show_custom;
+    if (!custom_off_wheel)
+        for (int i = 0; i < (int)g_engine.station_count() && i < (int)source_ids.size(); ++i) {
+            const std::string& id = source_ids[i];
+            const int kind = id == "local" ? AUXVI_LOCAL : id.starts_with("yt:") ? AUXVI_YOUTUBE
+                           : !plex_scope.empty() && id.starts_with(plex_scope) ? AUXVI_PLEX
+                           : !subsonic_scope.empty() && id.starts_with(subsonic_scope) ? AUXVI_SUBSONIC : 0;
+            if (kind && !g_engine.station_off(i)) {
+                out.push_back({library_number(0, i), kind, id, narrow(g_engine.station_name(i)), g_engine.track_list(i)});
+                out.back().shuffle = g_engine.source_shuffle(i);
+            }
+        }
+    for (size_t x = 0; x < g_extras.size() && x < fm::kMaxExtraStations; ++x) {
+        const ExtraStation& st = g_extras[x];
+        fm::RadioEngine* const e = g_xeng[x].get();
+        if (!e || !st.on_wheel) continue;
+        for (const ExtraStation::LibSource& l : st.lib) {
+            if (e->station_off(l.source)) continue;
+            fm::PanelSource p;
+            p.station = library_number(int(x) + 1, l.source);
+            p.shuffle = e->source_shuffle(l.source);
+            p.kind = l.kind;
+            p.name = l.name;
+            if (l.kind == AUXVI_LOCAL) {
+                p.id = "local:" + narrow(l.dir);
+                p.files = l.files;
+            } else {
+                p.id = "x" + std::to_string(x) + ":" + std::to_string(l.source);
+                p.tracks = e->track_list(l.source);
+            }
+            out.push_back(std::move(p));
+        }
+    }
+    return out;
+}
+
+void toggle_shuffle()
+{
+    g_cfg.shuffle = !g_cfg.shuffle;
+    g_engine.set_shuffle(g_cfg.shuffle);
+    logf("custom-radio: shuffle %s", g_cfg.shuffle ? "on" : "off");
+    note(g_cfg.shuffle ? fm::i18n::tr("note.shuffle_on", "Shuffle on") : fm::i18n::tr("note.shuffle_off", "Shuffle off"));
+}
+
+// The keys that the runners give the game as the right stick, A, B, X and Y.
+WORD library_keys(int16_t (&stick)[2])
+{
+    const fm::PanelPadAsItIs as_it_is;
+    const auto down = [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; };
+    stick[0] = (int16_t)((down('L') - down('J')) * 32767);
+    stick[1] = (int16_t)((down('I') - down('K')) * 32767);
+    // (Only Enter and Backspace: every other key does what the mod's keyboard controls say, as on the wheel.)
+    return WORD((down(VK_RETURN) ? XINPUT_GAMEPAD_A : 0) | (down(VK_BACK) ? XINPUT_GAMEPAD_B : 0));
+}
+
+// wheel: it is open on Custom or one of your stations, and faded in this far. volume: changes the station's volume,
+// gives the new one. tune: puts the car's radio on a station (its hash), true when the game took it.
+void library_tick(bool wheel_open, bool focused, float fade, const std::function<int(int)>& volume,
+                  const std::function<bool(uint32_t)>& tune)
+{
+    // Custom or one of your stations tuned in the car, held over the game's short gaps: while the wheel is open the
+    // game can report the radio between stations for a moment, and the panel took that for tuning away: it closed,
+    // came back on its Home page (while you scrolled a playlist) and its footer flipped between its own buttons and
+    // the wheel's.
+    static unsigned long long s_live_ms = 0;
+    if (our_live()) s_live_ms = GetTickCount64();
+    const bool live = s_live_ms && GetTickCount64() - s_live_ms < 2500;
+    const bool wheel = wheel_open && live;
+    // The Cover library switch in the settings (live): started or stopped here, on the game's script thread.
+    if (g_panel_check.exchange(false)) {
+        if (g_cfg.auxvi_panel && g_cfg.wheel_mode && !fm::panel_on() && g_host.get() &&
+            fm::panel_start(&logf, g_host.get(), g_data_dir)) {
+            std::vector<std::wstring> files;
+            scan_music(g_data_dir + L"\\music", files);
+            fm::panel_set_files(files);
+        } else if (!g_cfg.auxvi_panel && fm::panel_on()) {
+            fm::panel_stop();
+            logf("library: off (Cover library switched off in the settings)");
+        }
+    }
+    if (!fm::panel_on()) return;
+    const unsigned long long now = GetTickCount64();
+    // The station the library is about: the one tuned in the car (Custom or one of yours), as the controls follow it.
+    // While the wheel is open the game can report the radio between stations for a moment: then the last station seen
+    // tuned stays (for 3 s), never Custom's engine in its place. (Keeping the station the wheel was opened on could keep
+    // Custom's, or a song gone by, on the Now playing card for good.)
+    static int s_engine = -1;
+    static unsigned long long s_engine_ms = 0;
+    int live_no = g_x_live && g_cur_x >= 0 && g_cur_x < (int)fm::kMaxExtraStations && g_xeng[g_cur_x] ? g_cur_x + 1
+                : g_custom_live ? 0 : -1;
+    if (live_no >= 0) { s_engine = live_no; s_engine_ms = now; }
+    else if (s_engine >= 0 && now - s_engine_ms < 3000) live_no = s_engine;
+    else if (g_cur_x >= 0 && g_cur_x < (int)fm::kMaxExtraStations && g_xeng[g_cur_x]) live_no = g_cur_x + 1;   // on foot
+    else live_no = 0;
+    const int engine_no = live_no;
+    fm::RadioEngine& e = engine_no ? *g_xeng[engine_no - 1] : g_engine;   // Custom, or one of your stations
+    fm::PanelTick t;
+    t.wheel = wheel;
+    t.tuned = live;
+    t.pad = g_pad_raw;
+    std::copy_n(g_pad_right, 2, t.stick);
+    // Opened without a controller's D-pad Left, the wheel is the keyboard's until it closes.
+    static bool s_open = false, s_keyboard = false;
+    static unsigned long long s_left_ms = 0;
+    const bool opened = wheel && !s_open;
+    s_open = wheel;
+    if (g_pad_raw & XINPUT_GAMEPAD_DPAD_LEFT) s_left_ms = now;
+    if (opened) s_keyboard = now - s_left_ms > 1000;
+    if (s_keyboard && (wheel || fm::panel_shown())) {
+        t.pad = focused ? library_keys(t.stick) : 0;
+        if (wheel) t.pad |= XINPUT_GAMEPAD_DPAD_LEFT;
+    }
+    t.buttons = s_keyboard ? AUXVI_KEYBOARD : xbox_names() ? AUXVI_XBOX : AUXVI_PLAYSTATION;
+    if (wheel || fm::panel_shown()) {
+        static unsigned long long s_sources_ms = 0;
+        if (opened || now - s_sources_ms >= 1000) {
+            s_sources_ms = now;
+            fm::panel_set_sources(library_sources());
+        }
+        const int source = e.station_index();
+        const fm::NowPlaying np = e.now_playing();
+        t.fade = fade;
+        t.shape = g_game_h ? (float)g_game_w / (float)g_game_h : 0.f;
+        t.color = g_cfg.bar_color;
+        t.paused = g_user_paused;
+        t.shuffle = e.source_shuffle(source);
+        t.repeat = e.repeat();
+        t.title = np.title;
+        t.artist = np.artist;
+        t.source = narrow(engine_no ? widen(g_extras[(size_t)engine_no - 1].name) : e.station_name(source));
+        if (engine_no && e.station_count() > 1) t.source = narrow(e.station_name(source));   // a group: its station
+        t.file = np.file;
+        t.art = np.art;
+        t.pos_s = np.pos_s;
+        t.len_s = np.len_s;
+        t.volume = (float)e.volume() / 100.f;
+        // B is the wheel's volume down in this mod's controls: then it is in the library too, out of a playlist.
+        t.back_quieter = g_cfg.wheel_volume && g_cfg.pad_wheel_vol_down == XINPUT_GAMEPAD_B;
+        int of = -1;
+        double pos = 0;
+        if (!e.now_song(of, t.song, pos) || of != source) t.song.clear();
+        if (now - g_note_ms < 3000) t.note = g_note;
+        t.controls = controls_list(true);
+    }
+    for (const fm::PanelAsk& a : fm::panel_tick(t)) {
+        switch (a.what) {
+        case AUXVI_PLAY: {
+            // Which station's engine and which of its sources (library_number).
+            const int eng = a.station / kLibraryEngine, src = a.station % kLibraryEngine;
+            fm::RadioEngine* target = eng == 0 ? &g_engine
+                                    : eng - 1 < (int)g_extras.size() && eng - 1 < (int)fm::kMaxExtraStations ? g_xeng[eng - 1].get()
+                                                                                                              : nullptr;
+            if (!target) break;
+            const bool other = src != target->station_index();
+            if (!target->play_song(src, a.song)) break;
+            const std::string where = eng ? g_extras[(size_t)eng - 1].name : "Custom";
+            logf("custom-radio: picked in the library: %s on %s (%s)", narrow(a.song).c_str(), where.c_str(),
+                 narrow(target->station_name(src)).c_str());
+            if (eng != engine_no) {   // a song of another of your stations: the radio goes there
+                const uint32_t hash = eng ? g_extras[(size_t)eng - 1].hash : fm::kCustomHash;
+                const bool ok = tune && tune(hash);
+                logf("custom-radio: library: radio on %s (%s)", where.c_str(), ok ? "ok" : "the game said no");
+                if (ok) { s_engine = eng; s_engine_ms = now; }
+            }
+            resume_after_pause("picked in the library");
+            if (other && target == &g_engine) remember_source();
+            g_np.skipped(-1, now);
+            break;
+        }
+        case AUXVI_NEXT:
+        case AUXVI_PREVIOUS:
+            if (a.what == AUXVI_NEXT) e.next_track(); else e.prev_track();
+            g_np.skipped(-1, now);
+            logf("custom-radio: %s track (library)", a.what == AUXVI_NEXT ? "next" : "previous");
+            break;
+        case AUXVI_PAUSE:
+            g_user_paused = !g_user_paused;
+            logf("custom-radio: %s (library)", g_user_paused ? "paused" : "playing");
+            break;
+        case AUXVI_SHUFFLE: {
+            // The playlist open in the library: its own shuffle, on the station it belongs to.
+            const int eng = a.station >= 0 ? a.station / kLibraryEngine : engine_no;
+            const int src = a.station >= 0 ? a.station % kLibraryEngine : e.station_index();
+            fm::RadioEngine* target = eng == 0 ? &g_engine
+                                    : eng - 1 < (int)g_extras.size() && eng - 1 < (int)fm::kMaxExtraStations ? g_xeng[eng - 1].get()
+                                                                                                              : nullptr;
+            if (!target) break;
+            const bool on = !target->source_shuffle(src);
+            // Custom's shuffle is the one the wheel's shuffle button turns over: the same, when it is this source's.
+            if (target == &g_engine && on != g_cfg.shuffle) { g_cfg.shuffle = on; g_engine.set_shuffle(on); }
+            if (target->source_shuffle(src) != on) target->set_source_shuffle(src, on);
+            fm::panel_set_sources(library_sources());   // the button shows it at once
+            fm::panel_say(on ? "Shuffle on" : "Shuffle off");
+            logf("custom-radio: library: shuffle %s for %s", on ? "on" : "off", narrow(target->station_name(src)).c_str());
+            break;
+        }
+        case AUXVI_LOUDER:
+        case AUXVI_QUIETER: {
+            const int step = std::clamp(g_cfg.volume_step, 1, fm::menu::max_wheel_volume_step);
+            fm::panel_say("Volume " + std::to_string(volume(a.what == AUXVI_LOUDER ? step : -step)) + "%");
+            break;
+        }
+        }
+    }
+}
+
+// #171 for your stations that play a list (a YouTube link): no logo.png and no logo-from-songs.jpg yet, so once the
+// list is read, the first song's YouTube picture (the middle of it: the cover between the bars) becomes the station's
+// logo-from-songs.jpg and goes on its place on the wheel at once. One download at a time, on a thread of its own.
+std::thread g_list_logo_thread;
+std::atomic<bool> g_list_logo_quit{false};
+std::atomic<bool> g_list_logo_busy{false};   // a download is on its way (the tick never waits for it)
+std::mutex g_list_logo_mu;
+std::vector<std::pair<int, std::wstring>> g_list_logo_done;   // (station, file), for the game tick
+
+void list_logo_fetch(int x, std::wstring dir, std::string id, std::string name)
+{
+    const std::wstring out = dir + L"\\logo-from-songs.jpg", tmp = dir + L"\\logo-from-songs.download";
+    fm::server::Get get;
+    get.url = "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
+    get.receive_ms = 15000;
+    get.quit = &g_list_logo_quit;
+    const unsigned long status = fm::server::http_get(get, nullptr, tmp);
+    bool ok = false;
+    if (status == 200) {
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        std::vector<uint8_t> rgba;
+        constexpr int kSide = 256;
+        if (fm::cover_square_picture(tmp, kSide, 0.75f, rgba) && rgba.size() == size_t(kSide) * kSide * 4) {
+            const std::string jpeg = fm::picture_square_jpeg(rgba, kSide, kSide, kSide);
+            if (!jpeg.empty())
+                if (FILE* f = _wfopen(out.c_str(), L"wb")) {
+                    ok = fwrite(jpeg.data(), 1, jpeg.size(), f) == jpeg.size();
+                    ok = fclose(f) == 0 && ok;
+                    if (!ok) DeleteFileW(out.c_str());
+                }
+        }
+        if (SUCCEEDED(com)) CoUninitialize();
+    }
+    DeleteFileW(tmp.c_str());
+    if (ok) {
+        std::lock_guard<std::mutex> lk(g_list_logo_mu);
+        g_list_logo_done.emplace_back(x, out);
+    } else {
+        logf("stations: \"%s\": couldn't get its first song's picture from YouTube (HTTP %lu); it keeps Custom's logo",
+             name.c_str(), status);
+    }
+    g_list_logo_busy = false;
+}
+
+void list_logos_tick()
+{
+    static unsigned long long s_next = 0;
+    static bool s_tried[fm::kMaxExtraStations] = {};
+    const unsigned long long now = GetTickCount64();
+    {
+        std::vector<std::pair<int, std::wstring>> done;
+        {
+            std::lock_guard<std::mutex> lk(g_list_logo_mu);
+            done.swap(g_list_logo_done);
+        }
+        for (auto& [x, file] : done) {
+            if (x < 0 || x >= (int)g_extras.size()) continue;
+            g_extras[(size_t)x].logo = file;
+            if (x + 1 < (int)g_station_logo_files.size()) g_station_logo_files[(size_t)x + 1] = file;
+            fm::logo_station_file(x + 1, file);
+            logf("stations: \"%s\" has no logo.png; its logo is its first song's cover (logo-from-songs.jpg)",
+                 g_extras[(size_t)x].name.c_str());
+        }
+    }
+    if (now < s_next || !g_cfg.wheel_mode || g_list_logo_busy) return;
+    s_next = now + 2000;
+    for (size_t x = 0; x < g_extras.size() && x < fm::kMaxExtraStations; ++x) {
+        ExtraStation& st = g_extras[x];
+        if (s_tried[x] || !st.logo.empty() || !g_xeng[x] || !st.members.empty()) continue;
+        const ExtraStation::LibSource* yt = nullptr;
+        for (const auto& l : st.lib) if (l.kind == AUXVI_YOUTUBE) yt = &l;
+        if (!yt) { s_tried[x] = true; continue; }
+        const auto tracks = g_xeng[x]->track_list(yt->source);
+        if (!tracks || tracks->empty()) continue;   // its list isn't read yet
+        const std::string id = (*tracks)[0].id;
+        s_tried[x] = true;
+        if (id.empty() || id.size() > 16 ||
+            id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != std::string::npos)
+            continue;   // (a SoundCloud song or another kind of id: no YouTube picture)
+        if (g_list_logo_thread.joinable()) g_list_logo_thread.join();   // finished (not busy): at once
+        g_list_logo_busy = true;
+        g_list_logo_thread = std::thread(list_logo_fetch, int(x), st.dir, id, st.name);
+        break;   // one at a time
+    }
+}
+
 void VISE_CALL on_tick(void*, double dt)
 {
     flush_log_to_host();
@@ -4090,6 +4501,7 @@ void VISE_CALL on_tick(void*, double dt)
             if (i < g_extras.size() && g_xeng[i]->media_source(g_xeng[i]->station_index())) g_xeng[i]->request_media();   // its app: it is the source
         }
     if (g_game_sound) fm::real_station_tick();
+    if (!g_extras.empty()) list_logos_tick();
     if (g_world_dirty.exchange(false) && g_game_sound) apply_world_own();   // world settings from the Stations page
     update_world_apps();
 
@@ -4233,16 +4645,11 @@ void VISE_CALL on_tick(void*, double dt)
         if (int idx=g_engine.add_station(local); idx >= 0) {
             source_arrived(idx,"local");
             g_has_local = true;
-            note("Local Music added to Custom");
+            note(fm::i18n::tr("note.local_added", "Local Music added to Custom"));
             logf("custom-radio: the music folder got songs: Local Music added as a source");
         }
     }
-    if (k_shuffle) {
-        g_cfg.shuffle = !g_cfg.shuffle;
-        g_engine.set_shuffle(g_cfg.shuffle);
-        logf("custom-radio: shuffle %s", g_cfg.shuffle ? "on" : "off");
-        note(g_cfg.shuffle ? "Shuffle on" : "Shuffle off");
-    }
+    if (k_shuffle) toggle_shuffle();
     if (k_repeat) toggle_repeat("shortcut");
 
     if (k_toggle && !g_cfg.radio_off_mode) {
@@ -4298,7 +4705,7 @@ void VISE_CALL on_tick(void*, double dt)
         // Asking the game whether the model label exists makes it look the label up (read only).
         (void)inv.call<bool>(N::HUD::DOES_TEXT_LABEL_EXIST, kTemplateLabel);
         if (fm::text_hook_have_template()) {
-            const std::string name = g_cfg.station_name.empty() ? std::string("Custom") : g_cfg.station_name;
+            const std::string name = effective_station_name();
             if (fm::text_hook_build(&logf, name)) {
                 // Ask the game itself whether Custom's label now resolves; only use it if it does.
                 const bool ok = inv.call<bool>(N::HUD::DOES_TEXT_LABEL_EXIST, fm::kCustomLabel);
@@ -5033,6 +5440,11 @@ void VISE_CALL on_tick(void*, double dt)
         }
         return volume_saves.adjust(custom, delta, g_vol_ms);
     };
+    library_tick(wheel_open, focused, session.fade.sample(now), [&](int d) { return adjust_level(true, d); },
+                 [&](uint32_t hash) {
+                     return in_vehicle &&
+                            inv.try_call<bool>(N::AUDIO::_CHANGE_ENTITY_RADIO_STATION, veh, hash, true, false).value_or(false);
+                 });
 
     // Wheel source feedback belongs to this menu, not the following drive.
     // Separate player notifications (e.g. added links) retain their own timer.
@@ -5088,8 +5500,8 @@ void VISE_CALL on_tick(void*, double dt)
         g_vol_ms = GetTickCount64();
         g_vol_shown = adjust_level(true, k_up ? 5 : -5);
         if (!session.visible)
-            note((x_here() && g_cur_x >= 0 ? g_extras[g_cur_x].name : std::string("Custom Radio")) + " volume " +
-                 std::to_string(g_vol_shown) + "%");
+            note(fm::i18n::trf("note.volume_level", "{0} volume {1}%",
+                {x_here() && g_cur_x >= 0 ? g_extras[g_cur_x].name : effective_station_name(), std::to_string(g_vol_shown)}));
     }
     if (g_song_state == 0 && g_cfg.wheel_mode &&
         (g_cfg.lyrics || g_cfg.song_bar || g_cfg.wheel_volume || g_cfg.show_controls || g_cfg.now_playing)) {
@@ -5136,6 +5548,7 @@ void VISE_CALL on_tick(void*, double dt)
             o.controls = controls_list(our_live(),speaker,cur_engine().visible_count());
             o.controls_title = (our_live() || speaker) ? fm::tr("CUSTOM RADIO CONTROLS", "УПРАВЛЕНИЕ РАДИО") : fm::tr("RADIO CONTROLS", "УПРАВЛЕНИЕ РАДИО");
         }
+        o.now_playing_title = fm::tr("NOW PLAYING", "СЕЙЧАС ИГРАЕТ");
         o.source_ms = std::max(g_source_ms, g_note_ms);
         o.wheel_source=o.source_ms && o.source_ms==menu_source_ms;
         if(o.wheel_source && !session.visible)o.source_ms=0;
@@ -5185,8 +5598,19 @@ void VISE_CALL on_tick(void*, double dt)
                        (np.art ? std::to_string(reinterpret_cast<size_t>(np.art.get())) : "-");
             const std::string what = np.artist.empty() ? np.title : np.artist + " - " + np.title;
             if (!fallback.empty()) key += "\x1f" + narrow(fallback);
+            // A YouTube song (its id: 11 letters, digits, - or _): the video's thumbnail when the file has no picture.
+            std::string youtube;
+            {
+                int of = -1;
+                std::wstring song;
+                double pos = 0;
+                fm::RadioEngine& ce = cur_engine();
+                if (ce.now_song(of, song, pos) && of == ce.station_index() && song.size() == 11 &&
+                    song.find_first_not_of(L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") == std::wstring::npos)
+                    youtube = narrow(song);
+            }
             bool done = false;
-            ym_cover = g_cover.tick(key, file, np.art, what, fallback, &done);
+            ym_cover = g_cover.tick(key, file, np.art, what, fallback, &done, youtube);
             if (wheel_cover && done) {
                 const int cover_station = x_here() && g_cur_x >= 0 ? g_cur_x + 1 : 0;
                 // Custom's own wheel picture is drawn by cover_art_on_wheel; don't put a second cover there.
@@ -5248,6 +5672,10 @@ void VISE_CALL on_tick(void*, double dt)
             o.lyric_bg[0] = (uint8_t)(lb >> 24); o.lyric_bg[1] = (uint8_t)(lb >> 16);
             o.lyric_bg[2] = (uint8_t)(lb >> 8);  o.lyric_bg[3] = (uint8_t)lb;
         }
+        if (fm::panel_shown()) {   // the library is where these are; it shows the song, its time and the controls itself
+            o.show = o.wheel_open = o.lyric_show = false;
+            o.vol_ms = o.np_ms = o.source_ms = 0;
+        }
         fm::overlay_update(o);
     }
     // Game sound: the music goes to the game, and plays whenever the game plays Custom near you.
@@ -5300,12 +5728,13 @@ void VISE_CALL on_tick(void*, double dt)
     // Choose again on a source switch, even when a call is already in progress.
     const bool spotify_source = g_spotify_station >= 0 && g_engine.station_index() == g_spotify_station;
     const bool enhanced = spotify_source && g_cfg.wheel_mode;
+    static auto last_route = fm::SpotifyRoute::idle;
     const auto route = fm::SpotifyRoute::choose(enhanced, g_game_sound, in_vehicle, selected,
         g_radio_on_last == 1 && g_last_station_hash == fm::kCustomHash,
-        src_kind == 1, parked_custom, g_engine.spotify_fallback(), follow_power);
+        src_kind == 1, parked_custom, g_engine.spotify_fallback(), follow_power)
+        .during_exit(last_route, exitY.secondBy != 0);
     // Publish the route after the physical speaker levels below.
     const bool direct_output = !follow_power && (!g_game_sound || route.local_audio());
-    static auto last_route = fm::SpotifyRoute::idle;
     const auto audible_route = (selected && in_vehicle) || outside || heard ? route.kind : fm::SpotifyRoute::idle;
     if (last_route != audible_route) {
         last_route = audible_route;
@@ -5686,6 +6115,11 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     g_log_file = start_radio_log(dir);
     logf("custom-radio: session started");
     logf("custom-radio: GTA6 Custom Radio %s, game started by %s", kModVersion, narrow(executable).c_str());
+    if (const HMODULE nt = GetModuleHandleW(L"ntdll.dll")) {   // Wine / Proton: its version (Linux reports)
+        using WineVersion = const char*(__cdecl*)();
+        if (const auto ver = reinterpret_cast<WineVersion>(GetProcAddress(nt, "wine_get_version")))
+            if (const char* v = ver()) logf("custom-radio: running under Wine %s", v);
+    }
     log_vise_install(mdir);
 
     if (migrated) logf("custom-radio: moved your settings and music from plugins\\gta6-fm to plugins\\gta6-custom-radio");
@@ -5697,6 +6131,11 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return VISE_OK;
     }
     g_cfg = load_config(dir + L"\\radio.ini");
+    {
+        const bool i18n_ok = fm::i18n::init(g_cfg.language, dir + L"\\lang");
+        logf("custom-radio: language=%s (configured %s%s)", fm::i18n::locale().c_str(),
+             g_cfg.language.c_str(), i18n_ok ? "" : ", pack missing - fell back to English");
+    }
     // Only launch from the normal plugin directory on the supported runner.
     if (g_cfg.wheel_mode && g_cfg.game_sound && g_cfg.soloist_prepare_early &&
         g_cfg.spotify && g_cfg.spotify_player != "browser" &&
@@ -5781,6 +6220,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     std::vector<int> yt_station;
     g_data_dir = dir;
     g_lyrics.start(&logf, dir);
+    g_cover.set_covers_dir(dir + L"\\cache\\covers");
     g_cover.start(&logf);
     g_wheel_cover.start(&logf);
     ym::bpm_hook_install(&logf);
@@ -5917,6 +6357,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     }
     {   // Watch the music folder for new songs (also when it's empty: then Local Music appears with them)
         CreateDirectoryW((dir + L"\\music").c_str(), nullptr);
+        if (g_cfg.auxvi_panel && g_cfg.wheel_mode && fm::panel_start(&logf, api.get(), dir)) fm::panel_set_files(files);
         g_watch_quit = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         g_watch = std::thread(watch_music, dir + L"\\music", files);
     }
@@ -5987,6 +6428,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
                     }
                     list += (list.empty() ? "" : ", ") + m.name;
                     m.source = k;
+                    if (const int kind = library_kind(st)) s.lib.push_back({k, kind, m.name, m.dir, st.files});
                     srcs.push_back(std::move(st));
                 }
                 if (!srcs.empty()) {
@@ -6017,6 +6459,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
                 g_xeng[i]->set_feed(int(i) + 1);
                 g_xeng[i]->set_game_feed(true);
                 const std::vector<std::wstring> known = s.files;   // for its folder watch (below)
+                if (const int kind = library_kind(s.src))
+                    s.lib.push_back({0, kind, s.name, s.dir,
+                                     kind == AUXVI_LOCAL ? std::make_shared<const std::vector<std::wstring>>(known) : nullptr});
                 g_xeng[i]->start(&logf, {s.src}, std::move(s.files), s.shuffle < 0 ? g_cfg.shuffle : s.shuffle != 0,
                                  s.volume < 0 ? g_cfg.volume : s.volume, 0);
                 g_xeng[i]->set_radio_clock(g_cfg.radio_clock);
@@ -6195,6 +6640,9 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     { std::lock_guard<std::recursive_mutex> wait(g_pause_menu_mu); }   // a frame that was serving the page is done
     fm::overlay_unbind_vise_hud();
     if (g_tick_registered) g_host.unregister_tick(g_tick);
+    fm::panel_stop();
+    g_list_logo_quit = true;
+    if (g_list_logo_thread.joinable()) g_list_logo_thread.join();
     fm::radio_volume_set(1.0f);
     g_game_vol_applied = -1;
     g_tick_registered = false;

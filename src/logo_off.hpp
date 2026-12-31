@@ -25,6 +25,9 @@ namespace fm {
 struct CoverImage;
 using LogFn = void (*)(const char* fmt, ...);
 
+// A decoded picture (straight-alpha RGBA, w x h, rows top to bottom) as a square JPEG of px x px. Empty if it can't.
+std::string picture_square_jpeg(const std::vector<uint8_t>& rgba, int w, int h, int px);
+
 // The low 64 bits of MurmurHash3 x64-128 (seed 0) of a name in lower case with '\' as '/': how the game keys
 // its UI textures, and how VISE keys its pictures.
 constexpr uint64_t ui_texture_key(std::string_view name)
@@ -91,6 +94,8 @@ bool logo_pictures_failed();
 // (0: none), or nothing when this VISE has no game UI pictures. A picture VISE can't take (all its picture places in
 // use) shows Custom's logo instead.
 std::vector<uint64_t> logo_pictures_stations(LogFn log, const std::vector<std::wstring>& logos);
+// A logo found for station n (1 = your first) while the game runs: its place on the wheel shows it from now on.
+void logo_station_file(int station, const std::wstring& file);
 // From the game's script thread, every tick: whether the off picture should show now. Does nothing until VISE's
 // game UI is there; checks 4 times a second.
 void logo_off_tick(double dt, bool off);

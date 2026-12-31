@@ -15,14 +15,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Build with the newest VISE release (v0.9.10, ABI 1.10). The plugin still runs on older VISE:
+      # Build with the newest VISE release (v1.2.0, ABI 1.11). The plugin still runs on older VISE:
       # it checks for the ABI 1.1 table itself and uses newer host functions only when they are there.
-      - name: Get VISE SDK (v0.9.10)
+      - name: Get VISE SDK (v1.2.0)
         uses: actions/checkout@v4
         with:
           repository: letilav0/VISE
           # Pin the release commit, not the development branch.
-          ref: 331c34c436040ece900668ce9da5e3d89cd6210f
+          ref: bfa75e3b29f73e7f7b43ed05271ce52b6970d03d
           persist-credentials: false
           path: vise-sdk-src
 
@@ -34,10 +34,63 @@ jobs:
           persist-credentials: false
           path: vise-040-src
 
+      # The Rust parts' compiled dependencies (and cargo's downloads) kept between runs: only the mod's own crates are
+      # compiled again. Keyed by the lock files, so a dependency change starts afresh.
+      - name: Cache Rust builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/mod/radio-native
+            build/rust-tests
+          key: rust-${{ runner.os }}-${{ hashFiles('third_party/radio-native/Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-
+
       - name: Install VISE SDK
         run: |
           cmake -S vise-sdk-src -B build/sdk
           cmake --install build/sdk --prefix "${{ github.workspace }}/sdk-install"
+
+      - name: Configure
+        run: >
+          cmake -S . -B build/mod -A x64
+          -DCMAKE_PREFIX_PATH="${{ github.workspace }}/sdk-install"
+          -DVISE_ROOT="${{ github.workspace }}/vise-sdk-src"
+          -DGTA6CR_DEV_BUILD=${{ github.ref == 'refs/heads/main' && 'OFF' || 'ON' }}
+
+      - name: Build
+        run: cmake --build build/mod --config Release --parallel 4
+
+      # Test builds from dev: plugin saved to the test-build branch (fetchable with git), right after it compiles, so a
+      # test build is there in a few minutes. The tests run after it; a release (main) still needs every one of them.
+      - name: Publish test build (dev only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir pub
+          cp build/mod/modules/Release/gta6-custom-radio.asi pub/
+          cp third_party/radio-native/LICENSE pub/LICENSE-NativeUI.txt
+          cp third_party/minhook/LICENSE.txt pub/LICENSE-MinHook.txt
+          echo "https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA}" > pub/SOURCE.txt
+          # The newest VISE runner bundle rides along for testing (skipped if the download fails).
+          mkdir -p pub/vise
+          if gh release download -R letilav0/VISE --pattern 'VISE-Runner-Bundle-*windows-x64*.zip' -D pub/vise; then
+            gh release view -R letilav0/VISE --json tagName --jq .tagName > pub/vise/VERSION.txt
+            ls -l pub/vise
+          else
+            echo "::warning::could not download the newest VISE bundle"
+          fi
+          cd pub
+          git init -q
+          git checkout -q -b test-build
+          git add gta6-custom-radio.asi LICENSE-NativeUI.txt LICENSE-MinHook.txt SOURCE.txt
+          git add vise 2>/dev/null || true
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "test build from ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" test-build
 
       # The pause handler is compiler-sensitive. Match VISE 0.4.0's VS 2022
       # toolset in a separate build directory, without changing the mod build.
@@ -65,16 +118,6 @@ jobs:
       - name: Native Settings widget tests
         run: cargo test --locked --release --target-dir build/rust-tests --manifest-path third_party/radio-native/Cargo.toml
 
-      - name: Configure
-        run: >
-          cmake -S . -B build/mod -A x64
-          -DCMAKE_PREFIX_PATH="${{ github.workspace }}/sdk-install"
-          -DVISE_ROOT="${{ github.workspace }}/vise-sdk-src"
-          -DGTA6CR_DEV_BUILD=${{ github.ref == 'refs/heads/main' && 'OFF' || 'ON' }}
-
-      - name: Build
-        run: cmake --build build/mod --config Release --parallel 4
-
       - name: MP4 decoding, Subsonic and radio menu tests
         run: |
           cmake -S tests -B build/tests -A x64
@@ -86,6 +129,10 @@ jobs:
           build/tests/Release/gta6cr_subsonic_tests.exe "$env:RUNNER_TEMP/subsonic-$([guid]::NewGuid())"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/tests/Release/gta6cr_menu_tests.exe package/plugins/gta6-custom-radio/radio.ini
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          build/tests/Release/gta6cr_i18n_tests.exe package/plugins/gta6-custom-radio/lang
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/check_i18n.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           build/tests/Release/gta6cr_switch_raster.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -144,32 +191,6 @@ jobs:
           name: GTA6-Custom-Radio
           path: dist/GTA6-Custom-Radio.zip
           if-no-files-found: error
-
-      # Test builds from dev: plugin saved to the test-build branch (fetchable with git).
-      - name: Publish test build (dev only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir pub
-          cp dist/GTA6-Custom-Radio/plugins/gta6-custom-radio.asi pub/
-          cp dist/GTA6-Custom-Radio/{LICENSE-NativeUI.txt,LICENSE-MinHook.txt,SOURCE.txt} pub/
-          # The newest VISE runner bundle rides along for testing (skipped if the download fails).
-          mkdir -p pub/vise
-          if gh release download -R letilav0/VISE --pattern 'VISE-Runner-Bundle-*windows-x64*.zip' -D pub/vise; then
-            gh release view -R letilav0/VISE --json tagName --jq .tagName > pub/vise/VERSION.txt
-            ls -l pub/vise
-          else
-            echo "::warning::could not download the newest VISE bundle"
-          fi
-          cd pub
-          git init -q
-          git checkout -q -b test-build
-          git add gta6-custom-radio.asi LICENSE-NativeUI.txt LICENSE-MinHook.txt SOURCE.txt
-          git add vise 2>/dev/null || true
-          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "test build from ${GITHUB_SHA}"
-          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" test-build
 
   installer-test:
     needs: build

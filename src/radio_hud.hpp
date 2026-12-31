@@ -306,6 +306,7 @@ Cards layout(const OverlayState& s,float sw,float sh,bool controls,bool playing,
         auto& n=out.track;
         const float nx=std::isfinite(s.np_x)?s.np_x:.0165f;
         const float ny=std::isfinite(s.np_y)?s.np_y:.695f;
+        const std::string np_head=s.now_playing_title.empty()?std::string("NOW PLAYING"):s.now_playing_title;
         // Cover art: a square as tall as the text block, left of the heading and the song's text.
         const bool cover=s.np_cover && s.np_cover->w>0 && s.np_cover->h>0;
         const float side=cover?std::floor(std::max(0.f,measure(heading,s.np_heading).h+pad*1.65f+measure(title,"Ag").h+

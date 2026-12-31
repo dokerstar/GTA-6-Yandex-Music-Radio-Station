@@ -522,8 +522,9 @@ void logo_off_tick(double dt, bool off)
     // The stations of your own: one picture each (once). One VISE can't take shows Custom's logo instead.
     for (StationPicture& s : g_stations) {
         if (s.done) continue;
-        if (s.plain) {   // only with song covers on (wheel_cover): until then its place shows the game's pick as before
-            if (g_cover_mode <= 0 || !g_custom || !g_on.key) continue;
+        if (s.plain) {   // Custom's picture on its own place, so a song's cover (wheel_cover) or a logo found later
+                         // (the first song's cover, #171) can take that place while the game runs
+            if (!g_custom || !g_on.key) continue;
             const vise_status_t st = g_ui.picture_bind(g_ui.ctx, s.asset, g_on.key);
             if (st == VISE_ERR_UNAVAILABLE) break;
             s.done = true;
@@ -534,6 +535,7 @@ void logo_off_tick(double dt, bool off)
             const vise_status_t st = g_ui.picture_bind(g_ui.ctx, s.asset, s.p.key);
             if (st == VISE_ERR_UNAVAILABLE) break;   // not this moment: again next time
             s.done = true;
+            if (st == VISE_OK) wheel_set_extra_logo(s.index, s.asset);
             if (st == VISE_OK) LOG("logo: %s's logo comes from VISE's pictures", s.name.c_str());
             else LOG("logo: VISE loaded %s's logo but didn't put it on its place (status %d)", s.name.c_str(), (int)st);
             continue;
@@ -547,6 +549,22 @@ void logo_off_tick(double dt, bool off)
         LOG("logo: %s shows Custom's logo (VISE couldn't take its own picture%s)", s.name.c_str(),
             st == VISE_OK ? "" : ", nor Custom's");
     }
+}
+
+void logo_station_file(int station, const std::wstring& file)
+{
+    StationPicture* s = station_at(station);
+    if (!s || !g_started || g_ui_off) return;
+    const uint64_t old = s->p.key;
+    s->plain = false;
+    s->done = false;
+    s->p.source = file;
+    s->p.file = g_dir + L"station-" + std::to_wstring(station) + L".jpg";
+    s->p.name = s->name.c_str();
+    s->p.key = 0;
+    s->p.failed = false;
+    if (old && g_ui_ok) g_ui.picture_release(g_ui.ctx, old);
+    DeleteFileW(s->p.file.c_str());   // made again from the new logo (logo_off_tick)
 }
 
 void logo_cover_mode(int mode, bool custom_has_logo)
@@ -596,6 +614,15 @@ void logo_off_stop()
         }
         if (!p->key) DeleteFileW(p->file.c_str());
     }
+}
+
+std::string picture_square_jpeg(const std::vector<uint8_t>& rgba, int w, int h, int px)
+{
+    CoverImage img;
+    img.w = w;
+    img.h = h;
+    img.rgba = rgba;
+    return square_jpeg_rgba(img, px, 0.9f);
 }
 
 } // namespace fm

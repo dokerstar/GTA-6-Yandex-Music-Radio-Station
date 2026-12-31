@@ -1,6 +1,29 @@
 GTA6 Custom Radio adds your own **Custom** station to GTA VI's radio wheel (PC, game version 1.0.2.1, VISE).
 Play your own music (MP3, FLAC, WAV, OGG, MP4 / M4A / AAC, WMA), YouTube / YouTube Music playlists, SoundCloud links, your Plex or Subsonic server, Spotify, Apple Music or TIDAL on it.
 
+### New in 2.1.0
+
+**VISE 1.2, Simplified Chinese, station logos from your songs, and fixes.** Built for VISE 1.2.0, the newest.
+
+**New**
+
+- **Built for VISE 1.2.0.** Setup recognizes VISE 1.1.0 and 1.2.0, and the installer installs 1.2.0. Issue #167, requested by Dai666-me; thanks to timorjay (PR #168).
+- **Custom Radio Settings on VISE 1.2.** The settings open as their own page in the game's Settings again, right below Settings, instead of the older panel in the pause menu.
+- **Simplified Chinese** (Wheel & appearance, `language`): menus, HUD cards and notifications in Chinese, with Microsoft YaHei for the text. **Automatic** follows your Windows display language. Thanks to zloreye (PR #157).
+- **Station logos from your songs.** A station folder without a `logo.png` uses the cover art of its first song that has one (kept as `logo-from-songs.jpg`), and a YouTube station uses its first song's picture. So stations made from the old GTA radio stations get their logos by themselves. Issue #171, requested by aidingetjes-create.
+
+**Fixes**
+
+- **Music in clubs, shops and other places stopped and came back as another station.** Each speaker or interior now keeps the station it was given for the whole session. Issue #166, reported by Azzhoe.
+- **Double-tapping Y on foot started the parked car's Spotify speaker on the first tap.** It waits for the second tap now. Thanks to timorjay (PR #162), for issue #156 reported by grayvoices.
+- **YouTube's tools didn't download on some PCs, with nothing in radio.log.** The download now tries the automatic proxy, Windows' proxy setting and no proxy, uses TLS 1.2 / 1.3, and radio.log names the step and the Windows error if it still fails. Issue #155, reported by wuachinani.
+- **YouTube on Linux / Proton: songs stayed silent because ffmpeg couldn't start** on runners that tell Wine to use only the game's own graphics DLLs. The mod gives ffmpeg what it needs to start, and radio.log now shows why a song gives no sound. Issue #147, reported by Error-Cezar.
+
+**Updating:** Close the game and run this release's installer (just `Install-GTA6-Custom-Radio.cmd` is enough: it downloads the newest version). Choose **[1] Install / Update**, then **[2] Custom Radio only** at the VISE prompt if you already have VISE 1.2.0. Your music, settings and links stay in place. [Installation guide](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/blob/v2.1.0/README.md#install-or-update)
+
+<details>
+<summary>Previous release (2.0.4)</summary>
+
 ### New in 2.0.4
 
 **Hotfix for YouTube on Linux / Proton.** Built for VISE 0.9.10, the newest.
@@ -10,6 +33,8 @@ Play your own music (MP3, FLAC, WAV, OGG, MP4 / M4A / AAC, WMA), YouTube / YouTu
 - **YouTube links still failed under Wine / Proton** with "Security validation failure: unexpected name of application's home directory". yt-dlp's usual exe can't unpack itself there, so on Linux the mod now downloads yt-dlp's ready-unpacked Windows build instead, and renews it every week. Issue #147, reported by Error-Cezar.
 
 **Updating:** Close the game and run this release's installer (just `Install-GTA6-Custom-Radio.cmd` is enough: it downloads the newest version). Choose **[1] Install / Update**, then **[2] Custom Radio only** at the VISE prompt if you already have VISE 0.9.10. Your music, settings and links stay in place. [Installation guide](https://github.com/kunaiss/GTA-6-Custom-Radio-Station/blob/v2.0.4/README.md#install-or-update)
+
+</details>
 
 <details>
 <summary>Previous release (2.0.3)</summary>

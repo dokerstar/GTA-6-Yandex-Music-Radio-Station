@@ -257,15 +257,44 @@ void say_place(const char* how, uint64_t id, uint32_t was, uint32_t now, bool pi
     else g_log("places: %s %08X: station %08X -> %08X", how, (unsigned)id, was, now);
 }
 
+// What each place was given, so it keeps it for the session. The game asks a speaker or an interior again and again
+// (when it streams back in, when you walk up to it); a fresh roll each time could hand it another station or give it
+// back its own, so its music stopped and later came back as another station (#166).
+struct PlaceAnswer { uint64_t key, answer; };
+PlaceAnswer g_place_answers[512];
+int g_place_answers_n = 0;
+
 // A place's own station (fixed by the game's data or by a script), and what it plays instead.
 uint64_t place_pick(uint64_t st, uint64_t who, uint64_t what)
 {
     if (!st || !places_open() || kept(wheel_station_hash((uintptr_t)st))) return st;
+    const uint64_t key = mix64(who * 31 + mix64(what) + mix64(st)) | 1;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (int i = 0; i < g_place_answers_n; ++i) {
+            if (g_place_answers[i].key != key) continue;
+            const uint64_t was = g_place_answers[i].answer;
+            // Still good: the place's own station, or one of ours that is still on the wheel and handed out.
+            bool good = was == st;
+            const int n = g_nown.load(std::memory_order_relaxed);
+            for (int k = 0; !good && k <= n && k <= kMaxExtraStations; ++k)
+                good = (uint64_t)wheel_native_station(k) == was && wheel_station_on_wheel((uintptr_t)was) &&
+                       !g_unheard[k].load(std::memory_order_relaxed) && mode_of(k) != Mode::none;
+            if (good) return was;
+            g_place_answers[i] = g_place_answers[--g_place_answers_n];   // ask again below
+            break;
+        }
+    }
     WorldPick whose;
     whose.open_place = true;
-    const uint64_t now = apply(st, [&] { return st; }, who, what, true, whose);
-    if (!now) return st;   // it is one of ours already
+    uint64_t now = apply(st, [&] { return st; }, who, what, true, whose);
+    if (!now) now = st;   // it is one of ours already
     if (now != st) g_any_replaced = true;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_place_answers_n < (int)(sizeof g_place_answers / sizeof g_place_answers[0]))
+            g_place_answers[g_place_answers_n++] = {key, now};
+    }
     return now;
 }
 

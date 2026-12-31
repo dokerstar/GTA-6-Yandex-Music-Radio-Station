@@ -371,9 +371,10 @@ function Select-ViseMode($state, [switch]$SkipVise) {
     if (!$state.Complete) {
         Write-Warn 'No complete VISE install detected. Without a compatible loader the radio will not load.'
     } elseif (!$state.Version) {
-        Write-Warn 'VISE version unknown. It may not work with this build. Tested with VISE 0.4.0, 0.5.0, 0.5.2, 0.6.2, 0.7.1, 0.8.0, 0.9.0, 0.9.1, 0.9.5, 0.9.7, 0.9.8 and 0.9.10.'
-    } elseif ($state.Version -notin '0.4.0','0.5.0','0.5.2','0.6.2','0.7.1','0.8.0','0.9.0','0.9.1','0.9.5','0.9.7','0.9.8','0.9.10') {
-        Write-Warn "VISE $($state.Version) may not work with this build. Tested with VISE 0.4.0, 0.5.0, 0.5.2, 0.6.2, 0.7.1, 0.8.0, 0.9.0, 0.9.1, 0.9.5, 0.9.7, 0.9.8 and 0.9.10."
+        Write-Warn 'VISE version unknown. It may not work with this build. Tested with VISE 0.4.0, 0.5.0, 0.5.2, 0.6.2, 0.7.1, 0.8.0, 0.9.0, 0.9.1, 0.9.5, 0.9.7, 0.9.8, 0.9.10, 1.1.0 and 1.2.0.'
+    } elseif ($state.Version -notin '0.4.0','0.5.0','0.5.2','0.6.2','0.7.1','0.8.0','0.9.0','0.9.1','0.9.5','0.9.7','0.9.8','0.9.10','1.1.0','1.2.0') {
+        # (VISE 1.1.0 and 1.2.0 write "abi": "1.1" in vise-bundle.json; their host tables are ABI 1.10 and 1.11.)
+        Write-Warn "VISE $($state.Version) may not work with this build. Tested with VISE 0.4.0, 0.5.0, 0.5.2, 0.6.2, 0.7.1, 0.8.0, 0.9.0, 0.9.1, 0.9.5, 0.9.7, 0.9.8, 0.9.10, 1.1.0 and 1.2.0."
     } else {
         Write-Info "Detected VISE $($state.Version)."
     }
@@ -678,6 +679,15 @@ function Copy-ModFiles([string]$src, [string]$dir, [string]$profilePath) {
             if ((Test-Path -LiteralPath $from -PathType Leaf) -and !(Test-Path -LiteralPath $to)) {
                 Copy-Item -LiteralPath $from -Destination $to
             }
+        }
+    }
+    # Ship built-in language packs (updating them in place) without removing user-added packs.
+    $srcLang = Join-Path $srcData 'lang'
+    $langDir = Join-Path $data 'lang'
+    if (Test-Path -LiteralPath $srcLang -PathType Container) {
+        New-Item -ItemType Directory -Force -Path $langDir | Out-Null
+        foreach ($pack in Get-ChildItem -LiteralPath $srcLang -File -Filter '*.ini') {
+            Copy-Item -LiteralPath $pack.FullName -Destination (Join-Path $langDir $pack.Name) -Force
         }
     }
     # Earlier versions' song fingerprints: no longer used (Custom is a native station).
